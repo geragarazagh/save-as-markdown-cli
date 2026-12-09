@@ -22,7 +22,7 @@ After a Homebrew install, open the app once and add its extension as `brew info 
 ```text
 Usage: save-as-markdown-cli status [--json]       version, Save To, folder, Copy, Safari extension, last update check
        save-as-markdown-cli save-to [VALUE]       prints or sets where files go: desktop | downloads | documents | none | FOLDER
-       save-as-markdown-cli copy [VALUE]          prints or sets what goes to the clipboard: none | markdown | path
+       save-as-markdown-cli copy [VALUE]          prints or sets what goes to the clipboard: none | markdown | path | file
        save-as-markdown-cli safari-settings       opens Safari's settings at the extension (turn it on, allow websites)
        save-as-markdown-cli update                checks for an update now and installs it silently
        save-as-markdown-cli --version | --help
