@@ -15,6 +15,7 @@ enum Settings {
     // nosemgrep (the name of a settings key, not a secret)
     static let registerKey = "registerLaunch"
     /// CLI edition: when a save last started the app for its update check (startAppForUpdates); not a setting.
+    // nosemgrep (the name of a settings key, not a secret)
     static let updateLaunchKey = "updateLaunch"
 
     /// CLI edition. Nothing of the app runs in the background and it has no window to be opened, so its updater (Sparkle,
