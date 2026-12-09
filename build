@@ -2,8 +2,8 @@
 # Save as Markdown, CLI edition (no window; github.com/geragarazagh/save-as-markdown-cli): build, embed the Services helper,
 # sign inside-out, notarise, install. From the windowed edition's build (Opus 5.5, 2026-11-29); CLI edition Opus 5.5, 2026-12-09.
 # ./build          -> signed app in ./out
-# ./build install  -> also notarised, stapled and put into ~/.local/apps (his Mac's place for the CLI editions,
-#                     dev/apps.md «CLI editions»: not indexed by Spotlight), the extension and the helper registered,
+# ./build install  -> also notarised, stapled and put into ~/.local/apps (a dot folder, so Spotlight does not
+#                     list a second Save as Markdown), the extension and the helper registered,
 #                     ~/.local/bin/save-as-markdown-cli linked to its binary
 # SIGN_ID set (signing/release calls it so) -> the signed app in this folder instead of ./out, for release to notarise
 # VERSION and FEED override the version and the feed for the local silent-update test only (an http FEED also allows
