@@ -23,7 +23,7 @@ If it is missing, install with `brew install geragarazagh/tap/save-as-markdown-c
 save-as-markdown-cli status --json       # version, saveTo, folder, copy, safariExtension, lastUpdateCheck
 save-as-markdown-cli safari-settings     # Safari opens at the extension: the user ticks it and allows websites
 save-as-markdown-cli save-to desktop     # or downloads | documents | none | a folder under the home or /Volumes
-save-as-markdown-cli copy none           # or markdown | path (with save-to none, copy is always markdown)
+save-as-markdown-cli copy none           # or markdown | path | file (with save-to none, copy is always markdown)
 ```
 
 The Safari extension must be switched on by the user in Safari > Settings > Extensions (Safari's rule; no command can do it). The Services item is on by default; it may sit in the Services submenu when many services are on.
@@ -32,7 +32,7 @@ The Safari extension must be switched on by the user in Safari > Settings > Exte
 
 - `status [--json]`: version, Save To, the folder it means, Copy (what a save puts on the clipboard), the Safari extension (on, off, unknown), the last update check.
 - `save-to [desktop|downloads|documents|none|FOLDER]`: prints or sets where files go. `none` saves no file and copies the Markdown. A folder must exist and lie under the home folder or /Volumes.
-- `copy [none|markdown|path]`: prints or sets the clipboard result: nothing, the Markdown, or the saved file's path.
+- `copy [none|markdown|path|file]`: prints or sets the clipboard result: nothing, the Markdown, the saved file's path, or the saved file itself (a file URL, as Finder copies a file: Finder, Mail and chat apps paste it as a file).
 - `safari-settings`: opens Safari's settings at this extension.
 - `update`: checks now and installs a found update silently; prints its steps. Otherwise the app checks by itself after a save, at most once a day.
 - `--version`, `--help`. Unknown commands and flags exit 1.

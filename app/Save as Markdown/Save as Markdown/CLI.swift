@@ -3,7 +3,7 @@
 //
 //   save-as-markdown-cli status [--json]   version, Save To, the folder, Copy, the Safari extension's state, last update check
 //   save-as-markdown-cli save-to [VALUE]   desktop | downloads | documents | none | a folder (the window's Save To)
-//   save-as-markdown-cli copy [VALUE]      none | markdown | path (the window's Copy)
+//   save-as-markdown-cli copy [VALUE]      none | markdown | path | file (the window's Copy; file: the saved file itself)
 //   save-as-markdown-cli safari-settings   opens Safari's settings at this extension (the window's «Safari Settings…»)
 //   save-as-markdown-cli update            checks now and installs a found update silently (the window's Check for Updates…)
 //   save-as-markdown-cli --version | --help
@@ -100,7 +100,7 @@ func runCLI(_ rawArgs: [String]) -> Bool {
     let usage = """
     Usage: \(cliName) status [--json]       version, Save To, folder, Copy, Safari extension, last update check
            \(cliName) save-to [VALUE]       prints or sets where files go: desktop | downloads | documents | none | FOLDER
-           \(cliName) copy [VALUE]          prints or sets what goes to the clipboard: none | markdown | path
+           \(cliName) copy [VALUE]          prints or sets what goes to the clipboard: none | markdown | path | file
            \(cliName) safari-settings       opens Safari's settings at the extension (turn it on, allow websites)
            \(cliName) update                checks for an update now and installs it silently
            \(cliName) --version | --help
@@ -137,7 +137,7 @@ func runCLI(_ rawArgs: [String]) -> Bool {
     case "copy":
         guard tail.count <= 1 else { fail(usage) }
         if let v = tail.first {
-            guard ["none", "markdown", "path"].contains(v) else { fail("copy takes none, markdown or path.") }
+            guard ["none", "markdown", "path", "file"].contains(v) else { fail("copy takes none, markdown, path or file.") }
             if Settings.saveTo == "none" && v != "markdown" {
                 fail("With save-to none the Markdown is the only result, so copy stays markdown; set save-to first.")
             }

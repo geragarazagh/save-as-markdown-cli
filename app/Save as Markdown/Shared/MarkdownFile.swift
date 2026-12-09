@@ -44,15 +44,15 @@ enum Settings {
         get { let s = store.string(forKey: "saveTo") ?? ""; return s.isEmpty ? "desktop" : s }
         set { store.set(newValue, forKey: "saveTo") }
     }
-    /// "none" | "markdown" | "path", as the person set it; `effectiveCopy` is what a save does.
+    /// "none" | "markdown" | "path" | "file", as the person set it; `effectiveCopy` is what a save does.
     static var copy: String {
         get { store.string(forKey: "copy") ?? "none" }
         set { store.set(newValue, forKey: "copy") }
     }
-    /// At least one of file or copy must happen: with no file the Markdown is copied, and a path needs a file.
+    /// At least one of file or copy must happen: with no file the Markdown is copied, and a path or the file needs a file.
     static var effectiveCopy: String {
         if saveTo == "none" { return "markdown" }
-        return ["none", "markdown", "path"].contains(copy) ? copy : "none"
+        return ["none", "markdown", "path", "file"].contains(copy) ? copy : "none"
     }
 
     /// In the sandbox NSHomeDirectory() is the container; the real home comes from the user database.
@@ -94,6 +94,7 @@ enum MarkdownFile {
         switch Settings.effectiveCopy {
         case "markdown": put(md)
         case "path": if let path { put(path) }
+        case "file": if let path { putFile(path) }
         default: break
         }
         Settings.startAppForUpdates()
@@ -105,6 +106,16 @@ enum MarkdownFile {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(s, forType: .string)
+    }
+
+    /// The file itself, as Finder's Copy puts it (public.file-url through NSURL): Finder pastes the file, and a chat
+    /// app or a mail window attaches it instead of pouring the whole page in as text. No plain-text twin of the path:
+    /// apps that take text before files (Telegram, Notes, a terminal) would then paste the path, and the path is what
+    /// «path» is for. Added 2026-12-09 (Opus 5.5) for the owner's chat app, which takes a pasted file as one chip.
+    static func putFile(_ path: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects([URL(fileURLWithPath: path) as NSURL])
     }
 
     static func save(title: String, md: String, in dir: String) throws -> String {
