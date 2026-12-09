@@ -2,9 +2,9 @@
 
 # Save as Markdown CLI
 
-Markdown clipper for Mac, with no window. Save as Markdown in the right-click menu turns a Safari page or text selected in any app into a .md file. Set once in a terminal; updates install themselves.
+Save as Markdown without its window: a Markdown clipper for Mac, set from the command line by a person or an AI agent. Save as Markdown in the right-click menu turns a Safari page or text selected in any app into a .md file, links and tables kept, a YouTube video with its transcript.
 
-Apple silicon, macOS 13 or later. The same app with a settings window: [Save as Markdown](https://github.com/geragarazagh/save-as-markdown).
+Apple silicon.
 
 ## Install
 
@@ -13,4 +13,20 @@ brew install geragarazagh/tap/save-as-markdown-cli
 save-as-markdown-cli safari-settings
 ```
 
-Turn the extension on in Safari's settings. `save-as-markdown-cli --help` lists every command.
+Or download [`SaveAsMarkdown.dmg`](https://github.com/geragarazagh/save-as-markdown-cli/releases/latest/download/SaveAsMarkdown.dmg).
+
+Turn the extension on in Safari’s settings.
+
+## Commands
+
+```text
+Usage: save-as-markdown-cli status [--json]       version, Save To, folder, Copy, Safari extension, last update check
+       save-as-markdown-cli save-to [VALUE]       prints or sets where files go: desktop | downloads | documents | none | FOLDER
+       save-as-markdown-cli copy [VALUE]          prints or sets what goes to the clipboard: none | markdown | path
+       save-as-markdown-cli safari-settings       opens Safari's settings at the extension (turn it on, allow websites)
+       save-as-markdown-cli update                checks for an update now and installs it silently
+       save-as-markdown-cli --version | --help
+Saving is done from the right-click menu: «Save as Markdown» in Safari and in any app's selected text.
+```
+
+The same app with its window: [Save as Markdown](https://github.com/geragarazagh/save-as-markdown).
