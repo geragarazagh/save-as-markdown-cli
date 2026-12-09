@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><!-- nosemgrep: ATS-consider-pinning (the only connection is Sparkle's update check to GitHub; feed and update are verified by their EdDSA signature, not by the TLS key) -->
+<dict>
+	<key>SFSafariWebExtensionConverterVersion</key>
+	<string>27.2</string>
+	<!-- CLI edition: no window and no Dock icon; a plain launch registers the Services helper, runs the update check
+	     and quits (AppDelegate.swift). -->
+	<key>LSUIElement</key>
+	<true/>
+	<!-- Updates (Updates.swift): silent. Sparkle reads the newest -cli release's feed when the app runs (a save starts
+	     it at most once a day; `save-as-markdown-cli update`); a found update is downloaded and installed by itself.
+	     SUAutomaticallyUpdate and SUAllowsAutomaticUpdates live here only, never in the settings, which the windowed
+	     edition shares. Sandboxed, so the install goes through Sparkle's Installer XPC service
+	     (SUEnableInstallerLauncherService). -->
+	<key>SUFeedURL</key>
+	<string>https://github.com/geragarazagh/save-as-markdown-cli/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>URlTczL/bZGecdDnRO3qHJgOYtOCe5FOPhKetm3FNqY=</string>
+	<key>SURequireSignedFeed</key>
+	<true/>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUAllowsAutomaticUpdates</key>
+	<true/>
+	<key>SUAutomaticallyUpdate</key>
+	<true/>
+	<key>SUEnableInstallerLauncherService</key>
+	<true/>
+</dict>
+</plist>

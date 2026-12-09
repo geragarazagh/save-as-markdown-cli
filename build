@@ -1,0 +1,182 @@
+#!/bin/zsh
+# Save as Markdown, CLI edition (no window; github.com/geragarazagh/save-as-markdown-cli): build, embed the Services helper,
+# sign inside-out, notarise, install. From the windowed edition's build (Opus 5.5, 2026-11-29); CLI edition Opus 5.5, 2026-12-09.
+# ./build          -> signed app in ./out
+# ./build install  -> also notarised, stapled and put into ~/.local/apps (his Mac's place for the CLI editions,
+#                     dev/apps.md «CLI editions»: not indexed by Spotlight), the extension and the helper registered,
+#                     ~/.local/bin/save-as-markdown-cli linked to its binary
+# SIGN_ID set (signing/release calls it so) -> the signed app in this folder instead of ./out, for release to notarise
+# VERSION and FEED override the version and the feed for the local silent-update test only (an http FEED also allows
+# plain http in that build); a release never sets them.
+# Why the helper is built here and not as an Xcode target: Xcode 27's project.xcproj has no documented copy destination
+# for Contents/Library/Services, and two swiftc lines are easier to read than a guessed target.
+set -euo pipefail
+cd "${0:A:h}"
+ROOT=$PWD; SRC="$ROOT/app/Save as Markdown"; DD="$ROOT/.dd"; OUT="$ROOT/out"; ID="Developer ID Application: Herman Harazha (4PWXU4KC48)"
+rm -rf "${OUT:?}"; mkdir -p "$OUT"
+# MONKEY_SAN_FLAGS (set by the monkey's sanitizer cells, ~/.local/share/monkey/README.md «sanitize»): the app and the
+# helper are built with that sanitizer from this source, signed ad hoc without the hardened runtime (it would drop the
+# sanitizer's environment and refuse the runtime dylib), left beside this script where the monkey looks; no notarising.
+# Why here: xcodebuild never calls the monkey's swiftc shim, so before 2026-11-29 the tsan/asan cells used a hand copy.
+SAN=${MONKEY_SAN_FLAGS:-}; XSAN=()
+[[ $SAN == *sanitize=thread* ]] && XSAN=(-enableThreadSanitizer YES)
+[[ $SAN == *sanitize=address* ]] && XSAN=(-enableAddressSanitizer YES)
+[[ -n $SAN ]] && ID=-
+XC=/Applications/Xcode.app/Contents; ICT="$XC/Applications/Icon Composer.app/Contents/Executables/ictool"
+TMP=$(mktemp -d); trap 'rm -rf "${TMP:?}"' EXIT
+# Icon, Apple's way as in his other apps (dev/apps.md, «Icons»): icon.swift draws the light and dark pictures, an Icon
+# Composer document carries them on the system's own plate, actool turns it into Assets.car (macOS 26+, follows the
+# theme and the Clear and Tinted styles) and AppIcon.icns (macOS 13-15). Before the Xcode build: the pictures the
+# extension shows (Safari's settings, the toolbar glyph) come from the same drawing; the app window shows the app's own
+# icon through NSWorkspace, so it needs no picture of its own.
+swiftc -O -o "$TMP/icon" icon.swift
+mkdir -p "$TMP/AppIcon.icon/Assets"
+"$TMP/icon" "$TMP/AppIcon.icon/Assets"
+# Clear and Tinted take the dark picture (the «tinted» entry): without it they fall back to the light one and a dark
+# drawing nearly vanishes on the glass (2026-11-25, every app of his). Glass, shadow and translucency off: Icon
+# Composer's defaults turn a plain mark into Liquid Glass and thin it out.
+cat > "$TMP/AppIcon.icon/icon.json" <<'JSON'
+{
+  "fill" : "system-light",
+  "fill-specializations" : [ { "appearance" : "dark", "value" : "system-dark" } ],
+  "groups" : [ { "layers" : [ { "name" : "picture", "glass" : false,
+    "image-name-specializations" : [ { "value" : "light.png" }, { "appearance" : "dark", "value" : "dark.png" },
+      { "appearance" : "tinted", "value" : "dark.png" } ] } ],
+    "shadow" : { "kind" : "none", "opacity" : 0.5 }, "translucency" : { "enabled" : false, "value" : 0.5 } } ],
+  "supported-platforms" : { "squares" : [ "macOS" ] }
+}
+JSON
+IMG="$SRC/Save as Markdown Extension/Resources/images"
+mkdir -p "$ROOT/docs"
+# The six styles at 1024 for looking at (not for the repo: .gitignore). Named icon-style-*, since on the Mac's
+# case-insensitive disk icon-Dark.png and the README's icon-dark.png are one file (2026-11-29: the second overwrote the first).
+for r in Default Dark ClearLight ClearDark TintedLight TintedDark; do
+  "$ICT" "$TMP/AppIcon.icon" --export-image --output-file "$ROOT/docs/icon-style-$r.png" --platform macOS --rendition $r \
+    --width 1024 --height 1024 --scale 1 >/dev/null
+done
+# docs/icon.png and docs/icon-dark.png, for the catalogues and old links (the README shows docs/icon-github*.png, made
+# by publish-drafts/readme-icons): Icon Composer's own renders, 206 px on a 256 canvas (Apple's 824 of 1024), as fully/build.
+for r in Default Dark; do
+  "$ICT" "$TMP/AppIcon.icon" --export-image --output-file "$TMP/$r.png" --platform macOS --rendition $r \
+    --width 206 --height 206 --scale 1 >/dev/null
+  sips -p 256 256 "$TMP/$r.png" --out "$ROOT/docs/icon${${r:#Default}:+-dark}.png" >/dev/null
+done
+# Safari's extension settings show the icon on their own background: the Default rendition, as macOS draws it.
+for px in 48 96 128 256 512; do sips -z $px $px "$ROOT/docs/icon-style-Default.png" --out "$IMG/icon-$px.png" >/dev/null; done
+"$TMP/icon" "$IMG" toolbar
+# Updates: Sparkle, from its release, checked against a pinned checksum (the family's recipe, fully/build). Xcode links
+# the app against vendor/ (FRAMEWORK_SEARCH_PATHS) and the framework is embedded below. The app is sandboxed, so of
+# Sparkle's XPC services Installer.xpc stays (it installs outside the sandbox); Downloader.xpc goes, since the app has
+# the network client entitlement (Sparkle's sandboxing guide).
+sparkle=2.10.1 sparkle_sha=1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27
+# The version is written beside the framework, so a vendor/ left from another version is fetched again.
+if [[ "$(cat vendor/sparkle-version 2>/dev/null)" != $sparkle ]]; then
+  rm -rf vendor; mkdir -p "$TMP/sparkle"
+  curl -fsSL -o "$TMP/sparkle.tar.xz" https://github.com/sparkle-project/Sparkle/releases/download/$sparkle/Sparkle-$sparkle.tar.xz
+  [[ "$(shasum -a 256 "$TMP/sparkle.tar.xz" | cut -d' ' -f1)" == $sparkle_sha ]] || { echo "Sparkle checksum mismatch"; exit 1; }
+  tar -xf "$TMP/sparkle.tar.xz" -C "$TMP/sparkle" Sparkle.framework
+  mkdir -p vendor; ditto "$TMP/sparkle/Sparkle.framework" vendor/Sparkle.framework; echo $sparkle > vendor/sparkle-version
+fi
+# Defuddle (the extension's main-text finder) is a checked-in copy of npm defuddle@0.19.13 dist/index.full.js: a build
+# refuses a changed file, so an update is a deliberate edit of this line and THIRD-PARTY-LICENSES.md.
+[[ "$(shasum -a 256 "$SRC/Save as Markdown Extension/Resources/defuddle.js" | cut -d' ' -f1)" == efcd7f6cd3e8f8a7ffd3760e2f60def4f08435bde83c11d44bc2e59c024c26d9 ]] \
+  || { echo "defuddle.js is not Defuddle 0.19.13"; exit 1; }
+XVER=(); [[ -n ${VERSION:-} ]] && XVER=(MARKETING_VERSION=$VERSION CURRENT_PROJECT_VERSION=$VERSION)
+xcodebuild -quiet -project "$SRC/Save as Markdown.xcodeproj" -scheme "Save as Markdown" -configuration Release -derivedDataPath "$DD" \
+  "${XSAN[@]}" "${XVER[@]}" CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO build   # without it notarisation refuses get-task-allow
+APP="$OUT/Save as Markdown.app"
+ditto "$DD/Build/Products/Release/Save as Markdown.app" "$APP"
+SP="$APP/Contents/Frameworks/Sparkle.framework"
+mkdir -p "$APP/Contents/Frameworks"; ditto vendor/Sparkle.framework "$SP"
+rm -rf "$SP"/{Headers,PrivateHeaders,Modules} "$SP"/Versions/B/{Headers,PrivateHeaders,Modules,XPCServices/Downloader.xpc}
+for b in Sparkle Autoupdate Updater.app/Contents/MacOS/Updater XPCServices/Installer.xpc/Contents/MacOS/Installer; do
+  lipo "$SP/Versions/B/$b" -thin arm64 -output "$TMP/thin" && cp "$TMP/thin" "$SP/Versions/B/$b"
+done
+# Inside out, without --deep (Sparkle's own instructions).
+# Signed: Developer ID with the hardened runtime and a timestamp; under a sanitizer ad hoc, neither.
+SIGN=(-f --timestamp -o runtime -s "$ID"); [[ -n $SAN ]] && SIGN=(-f -s -)
+for p in "$SP/Versions/B/XPCServices/Installer.xpc" "$SP/Versions/B/Autoupdate" "$SP/Versions/B/Updater.app" "$SP"; do
+  codesign "${SIGN[@]}" "$p"
+done
+cp LICENSE THIRD-PARTY-LICENSES.md "$APP/Contents/Resources/"   # Sparkle's and Defuddle's MIT licenses travel with it
+cp skills/save-as-markdown-cli/SKILL.md "$APP/Contents/Resources/SKILL.md"   # an agent on the Mac finds how to drive it
+if [[ -n ${FEED:-} ]]; then
+  /usr/libexec/PlistBuddy -c "Set :SUFeedURL $FEED" "$APP/Contents/Info.plist"
+  [[ $FEED == http:* ]] && /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" \
+    -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$APP/Contents/Info.plist"
+fi
+DEVELOPER_DIR=$XC/Developer xcrun actool "$TMP/AppIcon.icon" --compile "$APP/Contents/Resources" --platform macosx \
+  --minimum-deployment-target 13.0 --app-icon AppIcon --output-partial-info-plist "$TMP/icon.plist" --target-device mac >/dev/null
+LSR=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+# Launch Services registers every app Xcode builds, and Safari then sees one extension twice: two «Markdown Snap»
+# submenus and a Customize Toolbar that throws (2026-11-29). Only the installed copy may stay registered.
+# The helper is unregistered too: it is registered on its own (LSRegisterURL in the app, lsregister -f below).
+forget() {
+  pluginkit -r "$1/Contents/PlugIns/$2 Extension.appex" 2>/dev/null || true
+  $LSR -u "$1/Contents/Library/Services/$2 Service.app" 2>/dev/null || true
+  $LSR -u "$1" 2>/dev/null || true
+}
+forget "$DD/Build/Products/Release/Save as Markdown.app" "Save as Markdown"
+rm -rf "$DD/Build/Products"
+VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")
+BLD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist")
+H="$APP/Contents/Library/Services/Save as Markdown Service.app"
+mkdir -p "$H/Contents/MacOS"
+sed "s/>VERSION</>$VER</; s/>BUILD</>$BLD</" "$SRC/Save as Markdown Service/Info.plist" > "$H/Contents/Info.plist"
+# The Services menu shows the provider's icon beside the item; without one it drew a blank white square (his
+# screenshot 2026-11-29 07:08). The helper carries the app's own icon (both renditions: Assets.car for macOS 26+,
+# AppIcon.icns for 13-15).
+mkdir -p "$H/Contents/Resources"
+cp "$APP/Contents/Resources/Assets.car" "$APP/Contents/Resources/AppIcon.icns" "$H/Contents/Resources/"
+/usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" -c "Add :CFBundleIconName string AppIcon" "$H/Contents/Info.plist"
+# xcrun's swiftc, not the first on PATH: the monkey's shim would add the sanitizer flags a second time.
+xcrun swiftc -O -target arm64-apple-macos13 ${=SAN} -o "$H/Contents/MacOS/Save as Markdown Service" \
+  "$SRC/Save as Markdown Service/main.swift" "$SRC/Save as Markdown Service/SaveService.swift" "$SRC/Shared/MarkdownFile.swift"
+if [[ -n $SAN ]]; then
+  # The helper's own copy of the sanitizer runtime, where its rpath (@executable_path/../Frameworks) finds it.
+  lib=$(otool -L "$H/Contents/MacOS/Save as Markdown Service" | grep -o 'libclang_rt\.[a-z]*_osx_dynamic\.dylib' | head -1)
+  mkdir -p "$H/Contents/Frameworks"; cp "$(xcrun -f clang | xargs dirname)"/../lib/clang/*/lib/darwin/$lib "$H/Contents/Frameworks/"
+  codesign -f -s - "$H/Contents/Frameworks/$lib"
+fi
+codesign "${SIGN[@]}" --entitlements "$SRC/Save as Markdown Service/Service.entitlements" "$H"
+# Re-sign the app over the new helper, keeping the app's and the extension's own entitlements.
+codesign "${SIGN[@]}" --preserve-metadata=entitlements "$APP"
+codesign --verify --deep --strict "$APP"
+echo "built $APP ($VER)"
+forget "$APP" "Save as Markdown"
+if [[ -n "${SIGN_ID:-}" || -n $SAN ]]; then
+  # For signing/release: the app beside the build script, where release looks for it; out/ is not kept.
+  rm -rf "$ROOT/Save as Markdown.app"; ditto "$APP" "$ROOT/Save as Markdown.app"; rm -rf "${OUT:?}"
+  forget "$ROOT/Save as Markdown.app" "Save as Markdown"
+  exit 0
+fi
+[[ "${1:-}" == install ]] || exit 0
+ditto -c -k --keepParent "$APP" "$OUT/upload.zip"
+xcrun notarytool submit "$OUT/upload.zip" --keychain-profile notary --wait
+xcrun stapler staple "$APP"
+# The windowed edition (same ids) and an older copy here go first, unregistered before they are deleted: a deleted bundle
+# stays in Launch Services and pluginkit until they are told, and Safari would list its extension beside the new one.
+pkill -x "Save as Markdown" 2>/dev/null || true
+pkill -f "Save as Markdown Service.app/" 2>/dev/null || true
+FIN="$HOME/.local/apps/Save as Markdown.app"
+for old in "/Applications/Save as Markdown.app" "$FIN"; do
+  if [[ -d "$old" ]]; then forget "$old" "Save as Markdown"; rm -rf "$old"; fi
+done
+mkdir -p "$HOME/.local/apps" "$HOME/.local/bin"
+ditto "$APP" "$FIN"
+# The build's own copy is forgotten before the installed one is registered: forgotten after, it took the installed
+# appex out of pluginkit with it (same identifier; measured 2026-11-29, «no matches» right after an install).
+forget "$APP" "Save as Markdown"; rm -rf "${OUT:?}"
+$LSR -f "$FIN"
+$LSR -f "$FIN/Contents/Library/Services/Save as Markdown Service.app"
+pluginkit -a "$FIN/Contents/PlugIns/Save as Markdown Extension.appex"
+ln -sfn "$FIN/Contents/MacOS/Save as Markdown" "$HOME/.local/bin/save-as-markdown-cli"
+# A plain launch registers the helper the app's own way and runs the first update check, then quits.
+open -g "$FIN"
+/System/Library/CoreServices/pbs -update
+# Exactly one registered appex, the installed one, or the install is not done.
+sleep 3
+all=$(pluginkit -m -A -D -v -i com.geragaraza.SaveAsMarkdown.Extension | grep -c "com.geragaraza" || true)
+n=$(pluginkit -m -A -D -v -i com.geragaraza.SaveAsMarkdown.Extension | grep -c "$FIN/" || true)
+[[ $all == 1 && $n == 1 ]] || { echo "pluginkit shows $all copies of the extension, $n at $FIN"; pluginkit -m -A -D -v -i com.geragaraza.SaveAsMarkdown.Extension; exit 1; }
+echo "installed"

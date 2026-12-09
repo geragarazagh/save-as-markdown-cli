@@ -1,0 +1,156 @@
+// Runs in the page (the extension's isolated world), after defuddle.js. Returns {title, md}.
+// The file starts with a header: title, address, date. Then:
+//   Google AI Mode (udm=50): every turn of the chat, its question as a heading (the generic path keeps the
+//     sidebar and buttons); measured on 2026-11-29: each turn is a [data-subtree=aimc] block.
+//   YouTube watch page: title, channel, views and date, likes, description and transcript from Defuddle's
+//     YouTube extractor, then the comments that are loaded on the page.
+//   Anything else: Defuddle's main text with links and tables; its whole page if the main text is thin.
+(() => {
+  const D = window.Defuddle;
+  const Cls = D && (D.default || D);
+  const toMd = (html) => (D && D.createMarkdownContent ? D.createMarkdownContent(html, location.href) : html);
+  const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const stamp = () => {
+    const d = new Date(), p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  };
+  // decodeURI throws on a lone «%» («?q=100%»), which failed the whole save (security pass 2026-11-29): the raw address then.
+  const href = () => { try { return decodeURI(location.href); } catch (e) { return location.href; } };
+  const header = (title) => `# ${title}\n\n${href()}\n${stamp()}\n\n`;
+  const tidy = (md) => md
+    .replace(/!\[[^\]]*\]\((?:<data:[^>]*>|data:[^)]*)\)/g, "")  // inline pictures as data: URLs, «<…>» form too
+    .replace(/\]\(([^)\s]+)/g, (m, u) => { try { return "](" + decodeURI(u); } catch (e) { return m; } })
+    .replace(/\[\]\((https?:[^)]*)\)/g, "[↗]($1)")              // links without text (citation chips)
+    .replace(/\n{3,}/g, "\n\n").trim();
+
+  // A copy of an element without what the person does not see: Google keeps its toasts («Скопировано в буфер обмена»),
+  // the feedback dialog and menus in the page, hidden, and an HTML copy would bring them along (his file 2026-11-29).
+  // `copy` is what is copied, `root` or the whole document holding it (Defuddle takes a document). `claims`: also what
+  // only says it is hidden (aria-hidden, dialogs, menus), right for Google's chat; on other pages a modal library puts
+  // aria-hidden on the whole page under it, and a post opened in a dialog is the very text the person reads.
+  function visibleClone(root, copy = root, claims = true) {
+    const marked = [];
+    // Not text: scripts carry the page's JSON-LD metadata, which Defuddle reads for the title, author and date.
+    const skip = new Set(["SCRIPT", "STYLE", "LINK", "META", "TEMPLATE"]);
+    for (const e of root.querySelectorAll("*")) {
+      if (skip.has(e.tagName)) continue;
+      const cs = getComputedStyle(e);
+      if (cs.display === "none" || cs.visibility === "hidden" || (claims && (e.getAttribute("aria-hidden") === "true" ||
+          e.getAttribute("role") === "dialog" || e.getAttribute("role") === "menu"))) {
+        e.setAttribute("data-save-as-markdown-hidden", ""); marked.push(e);
+      }
+    }
+    const c = copy.cloneNode(true);
+    marked.forEach((e) => e.removeAttribute("data-save-as-markdown-hidden"));
+    c.querySelectorAll("[data-save-as-markdown-hidden]").forEach((x) => x.remove());
+    return c;
+  }
+
+  function googleAI() {
+    const blocks = [...document.querySelectorAll("[data-subtree=aimc]")];
+    if (!blocks.length) return null;
+    const turns = blocks.map((b) => {
+      const h = b.querySelector("h3");
+      const m = h && h.innerText.match(/[:：]\s*[«"“](.*)[»"”]\s*$/);
+      const c = visibleClone(b);
+      c.querySelectorAll("h3, button, svg, style, script, [role=button]").forEach((x) => x.remove());
+      let md = toMd(c.innerHTML)
+        .replace(/\\?\[(Начало|Конец) выделения\\?\]\s*/g, "")
+        .replace(/^\s*-\s*$\n?/gm, "")
+        .replace(/^[ \t]+(?=\S)/gm, "");                     // source cards come indented by tabs
+      return `## ${m ? m[1] : clean(h && h.innerText)}\n\n${md}`;
+    });
+    const q = new URLSearchParams(location.search).get("q") || "Google AI Mode";
+    return { title: q, md: header(`Google AI Mode: ${q}`) + tidy(turns.join("\n\n")) };
+  }
+
+  async function youtube() {
+    const title = clean((document.querySelector("ytd-watch-metadata h1") || {}).innerText) || document.title.replace(/ - YouTube$/, "");
+    const channel = clean((document.querySelector("ytd-watch-metadata ytd-channel-name a") || {}).innerText);
+    const subs = clean((document.querySelector("#owner-sub-count") || {}).innerText);
+    const info = clean((document.querySelector("ytd-watch-info-text #info") || document.querySelector("#info-container") || {}).innerText);
+    const likeBtn = document.querySelector("like-button-view-model button, #segmented-like-button button");
+    const likes = likeBtn ? clean(likeBtn.getAttribute("aria-label")) : "";
+    const meta = [channel && `Канал: ${channel}${subs ? ` (${subs})` : ""}`, info, likes].filter(Boolean).join("\n");
+    let body = "";
+    try {
+      // Pick the video's own caption language from its title (otherwise Defuddle prefers English when a video has
+      // multiple manual tracks, e.g. en/de/pl/uk on a Ukrainian video) and strip styled <font> tags / zero-width spaces.
+      const lang = /[іїєґ]/i.test(title) ? "uk" : /[а-яё]/i.test(title) ? "ru" : undefined;
+      const r = await new Cls(document.cloneNode(true), { url: location.href, markdown: true, ...(lang ? { language: lang } : {}) }).parseAsync();
+      body = (r.content || "").replace(/\\?<\/?font\b[^>]*>/gi, "").replace(/\u200b+/g, "").replace(/[ \t]{2,}/g, " ");
+    } catch (e) {}
+    const comments = [...document.querySelectorAll("ytd-comment-thread-renderer")].map((c) => {
+      const a = clean((c.querySelector("#author-text") || {}).innerText);
+      const t = clean((c.querySelector("#content-text") || {}).innerText);
+      const v = clean((c.querySelector("#vote-count-middle") || {}).innerText);
+      return t ? `- **${a}**${v ? ` (${v})` : ""}: ${t}` : "";
+    }).filter(Boolean);
+    const cm = comments.length ? `\n\n## Комментарии (${comments.length}, загруженные на странице)\n\n${comments.join("\n")}` : "";
+    return { title, md: header(title) + (meta ? meta + "\n\n" : "") + tidy(body.replace(/^!\[\]\([^)]*\)\s*/, "")) + cm };
+  }
+
+  // Defuddle 0.19.13 removeMetadataBlock (src/removals/metadata-block.ts, run whenever the page has an author or date)
+  // deletes the first short element with a date among the h1's next three siblings, meant for the byline under a title.
+  // It walks past section headings: on daringfireball.net/projects/markdown (h1, submenu, «Download» h2, «Markdown 1.0.1
+  // (18 KB) — 17 Dec 2004») it took the download line and left «## Download» empty (2026-11-29). A byline comes before
+  // the first section heading, so the walk is made to end there: three empty spans before it use up the steps left. They
+  // carry no text, so the Markdown is unchanged otherwise. A heading that is itself a date is a byline, not a section,
+  // and stays in the walk (Daring Fireball's articles: h1, then <h6 class="dateline">Thursday, 26 November 2026</h6>).
+  // DATE is Defuddle's own regex from that file, so both agree on what a date is.
+  const DATE = /\b(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}[\s,]+\d{4}|\d{1,2}(?:st|nd|rd|th)?\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{4}|\d{4}[-/]\d{1,2}[-/]\d{1,2})\b/i;
+  function endBylineSearchAtHeading(doc) {
+    for (const h1 of doc.querySelectorAll("h1")) {
+      let e = h1.nextElementSibling;
+      for (let i = 0; i < 3 && e; i++, e = e.nextElementSibling) {
+        if (/^H[1-6]$/.test(e.tagName) && !DATE.test(e.textContent || "")) {
+          for (let k = 0; k < 3; k++) e.before(doc.createElement("span"));
+          break;
+        }
+      }
+    }
+    return doc;
+  }
+
+  async function generic() {
+    let r = {};
+    // useAsync off: Defuddle's async extractors fetch from third parties (its X extractor matches any host containing
+    // «x.com», netflix.com and dropbox.com too, and sends the page's address to api.fxtwitter.com and publish.twitter.com;
+    // security pass 2026-11-29). A save reads only the page in front of the person. YouTube keeps it: those requests go
+    // to youtube.com itself, for the transcript.
+    // Defuddle reads a copy of the page without what is not drawn (display none, visibility hidden): a copy is not
+    // rendered, so Defuddle itself cannot tell a closed menu or a hidden toast from the text (security pass 2026-11-29).
+    try { r = await new Cls(endBylineSearchAtHeading(visibleClone(document.body, document, false)), { url: location.href, markdown: true, useAsync: false }).parseAsync(); } catch (e) {}
+    let md = r.content || "";
+    const words = (s) => (s.match(/[\p{L}\p{N}]+/gu) || []).length;
+    // A listing, feed or app page has no one main text: then the whole body.
+    if (words(md) < 300 && words(document.body.innerText) > 4 * Math.max(1, words(md))) {
+      const c = visibleClone(document.body, document.body, false);
+      c.querySelectorAll("script, style, noscript, svg, template, iframe").forEach((x) => x.remove());
+      md = toMd(c.innerHTML);
+    }
+    const title = clean(r.title) || clean(document.title) || location.hostname;
+    return { title, md: header(title) + tidy(md) };
+  }
+
+  window.__saveAsMarkdownPage = async () => {
+    if (/^www\.google\./.test(location.hostname) && /[?&]udm=50/.test(location.search)) {
+      const g = googleAI(); if (g) return g;
+    }
+    if (/(^|\.)youtube\.com$/.test(location.hostname) && location.pathname === "/watch") return youtube();
+    return generic();
+  };
+
+  window.__saveAsMarkdownSelection = async () => {
+    const s = window.getSelection();
+    if (!s || s.isCollapsed) return window.__saveAsMarkdownPage();
+    const box = document.createElement("div");
+    for (let i = 0; i < s.rangeCount; i++) box.appendChild(s.getRangeAt(i).cloneContents());
+    // The selection brings hidden parts too; what the person did not see is not saved.
+    document.body.appendChild(box); box.style.cssText = "position:fixed;left:-99999px;top:0";
+    const seen = visibleClone(box); box.remove();
+    box.innerHTML = seen.innerHTML;
+    const title = clean(document.title) || location.hostname;
+    return { title, md: header(title) + tidy(toMd(box.innerHTML)) };
+  };
+})();

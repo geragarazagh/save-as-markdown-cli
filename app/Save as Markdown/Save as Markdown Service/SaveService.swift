@@ -1,0 +1,525 @@
+// «Save as Markdown» in the Services of every app that offers its selection to the system (his wish 2026-11-29: any
+// selected text, «хоть два символа, хоть 22 миллиона», into a .md file; official routes only). Native text views hand
+// over RTF, WebKit HTML, Chromium and Electron plain text only; whatever rich text comes is turned into Markdown
+// (headings, bold, italic, code, strikethrough, links, lists, tables), plain text is saved as it is. Opus 5.5, 2026-11-29.
+import AppKit
+
+final class SaveService: NSObject {
+    /// How long the helper stays after its last save, so a run of saves meets a running helper. A person's next save
+    /// a few seconds later needs no new launch; ten idle seconds and it is gone (nothing of it runs in the background).
+    static let idleAfterSave: TimeInterval = 10
+    /// Saves accepted and not yet delivered (pasteboard copied, conversion or file still to come). Main thread only.
+    private var inFlight = 0
+    /// The helper leaves once nothing is in flight, no error is on screen and this moment has passed; every event sets
+    /// it anew (the latest event wins: an empty selection right after the launch shortens the stay). It starts a minute
+    /// ahead, for a stray launch with nothing asked. Set here, not in applicationDidFinishLaunching: AppKit hands over
+    /// the request that launched the helper before that call, which then overwrote its stay (an empty selection kept
+    /// the helper 60 s; monkey 2026-11-29). Main thread only.
+    private var quitAt = Date().addingTimeInterval(60)
+    /// RTF and plain text are converted here, off the main thread: on it a 25 M selection held every later caller for
+    /// up to 48 s (monkey 2026-11-29, long-busy-past-60s). Two at a time: each big rich text takes ~1 GB while converted.
+    private let work: OperationQueue = {
+        let q = OperationQueue(); q.maxConcurrentOperationCount = 2; q.qualityOfService = .userInitiated; return q
+    }()
+    private let errors = ErrorPanel()
+
+    func stay(_ seconds: TimeInterval) { quitAt = Date().addingTimeInterval(seconds) }
+
+    /// The only way the helper ends. Before, it quit the moment its last save was written and after a fixed minute,
+    /// with NSApp.terminate: saves whose call had already returned in the other app were lost (47 of 48 parallel on
+    /// macOS 27, 8 of 16 kept busy past the minute; 25 % under TSan even with a 3 s grace; monkey 2026-11-29). The
+    /// likely path: terminate runs the run loop while it winds down, a request that arrived then was answered, and its
+    /// queued conversion never ran. Here the check and exit(0) are one main-thread turn, so a request is either handled
+    /// before it (and keeps the helper) or never answered by this process; with ten idle seconds a run of saves never
+    /// meets an exit. Measured after: 400 calls at random moments against a 0.3 s idle (97 exits among them), none
+    /// lost, failed or hung. Nothing needs terminate's teardown: files are written, settings go through cfprefsd, the
+    /// pasteboard server holds its copy.
+    func startIdleTimer() {
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.quitIfIdle() }
+        t.tolerance = 0.25
+        RunLoop.main.add(t, forMode: .default)
+    }
+
+    private func quitIfIdle() {
+        guard inFlight == 0, !errors.isShown, Date() >= quitAt else { return }
+        exit(0)
+    }
+
+    @objc func saveAsMarkdown(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        // Only the copy out of the pasteboard happens while the other app waits; the conversion runs after it is free.
+        let rtf = pboard.data(forType: .rtf)
+        let html = rtf == nil ? pboard.data(forType: .html) : nil
+        let plain = pboard.string(forType: .string)
+        guard rtf != nil || html != nil || !(plain ?? "").isEmpty else {
+            error.pointee = "No text was selected." as NSString
+            stay(2)   // nothing to do: it used to wait out its minute (monkey 2026-11-29)
+            return
+        }
+        inFlight += 1
+        if let html {
+            // The HTML import is WebKit's and must run on the main thread (Apple: from another thread it tries to sync
+            // with the main one and times out); the Markdown is written off it.
+            DispatchQueue.main.async { [self] in
+                let s = try? NSAttributedString(data: HTMLScrub.scrub(html), options: [
+                    .documentType: NSAttributedString.DocumentType.html,
+                    // Pasteboard HTML often has no charset; without this Cyrillic arrives as Latin-1 mojibake.
+                    .characterEncoding: String.Encoding.utf8.rawValue], documentAttributes: nil)
+                work.addOperation { [self] in finish(Self.markdown(s, web: true, plain: plain)) }
+            }
+        } else {
+            work.addOperation { [self] in
+                finish(Self.markdown(rtf.flatMap { NSAttributedString(rtf: $0, documentAttributes: nil) }, web: false, plain: plain))
+            }
+        }
+    }
+
+    /// Off the main thread: the name, then the file and the copy on the main thread (deliver touches the general
+    /// pasteboard, and the error panel is AppKit's), then the save is no longer in flight.
+    private func finish(_ md: String) {
+        let title = Self.title(md)
+        DispatchQueue.main.async { [self] in
+            do { try MarkdownFile.deliver(title: title, md: md) } catch { errors.add(error.localizedDescription) }
+            inFlight -= 1
+            stay(Self.idleAfterSave)
+        }
+    }
+
+    /// The selection's Markdown: rich text converted (nil when there was none or it did not import), else the plain text.
+    static func markdown(_ s: NSAttributedString?, web: Bool, plain: String?) -> String {
+        var md = plain ?? ""
+        if let s { md = MarkdownWriter.markdown(s, web: web) }
+        // A rich copy that came out empty (an image-only selection) falls back to the plain text.
+        if md.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let plain { md = plain }
+        // U+FFFC stands where a picture or a control was (Electron apps put one per icon: his T3 Code save
+        // 2026-11-29 had dozens of «￼» lines); pictures are not kept, so they go, and the lines left empty with them.
+        if md.contains("\u{FFFC}") {
+            md = md.replacingOccurrences(of: "\u{FFFC}", with: "")
+                .replacingOccurrences(of: #"(?m)^[ \t]+$"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
+        }
+        return md
+    }
+
+    /// The first line with letters or digits, as the person reads it: what they read first is what names the file.
+    static func title(_ md: String) -> String {
+        var found = ""
+        md.enumerateLines { line, stop in
+            // visibleText only takes characters away, so a line with no letter or digit cannot name the file: skipped
+            // before its dozen regular expressions (a 25 M selection of blank lines kept the helper busy ~7.5 min, and
+            // every other save waited behind it; monkey 2026-11-29).
+            guard line.rangeOfCharacter(from: .letters) != nil || line.rangeOfCharacter(from: .decimalDigits) != nil else { return }
+            let t = visibleText(line)
+            if t.rangeOfCharacter(from: .letters) != nil || t.rangeOfCharacter(from: .decimalDigits) != nil {
+                found = t; stop = true
+            }
+        }
+        if found.isEmpty, let line = md.split(whereSeparator: \.isNewline).first { found = String(line) }
+        return String(found.prefix(200))
+    }
+
+    /// One line of Markdown as it reads on screen: pictures and footnote marks out, a link's text without its address,
+    /// emphasis, code, heading, quote, list and table marks out. A Wikipedia selection was named «… Markdown[[11]](https
+    /// en.wikipedia.org wiki.md» (2026-11-29). Only marks: digits stay («iPhone 17», «2004» lost theirs when the line's
+    /// ends were trimmed of every digit and bracket).
+    static func visibleText(_ line: String) -> String {
+        var t = line
+        func sub(_ pattern: String, _ with: String) {
+            t = t.replacingOccurrences(of: pattern, with: with, options: .regularExpression)
+        }
+        let text = #"((?:\\.|[^\]\\])*)"#, url = #"\((?:\\.|[^)\\])*\)"#
+        sub(#"!\["# + text + #"\]"# + url, "")                      // pictures
+        sub(#"\[\\?\[[0-9a-z]{1,4}\\?\]\]"# + url, "")              // footnote links «[[11]](…)», «[\[a\]](…)»
+        sub(#"\["# + text + #"\]"# + url, "$1")                     // links: their text
+        sub(#"<((?:https?|mailto):[^>\s]+)>"#, "$1")                 // autolinks: the address is the text
+        sub(#"\[[0-9]{1,4}\]|\[[a-z]\]"#, "")                        // footnote marks left as plain text
+        sub(#"^\s*(?:>\s*)+"#, "")                                    // quotes
+        sub(#"^\s*#{1,6}\s+"#, "")                                    // headings
+        sub(#"^\s*(?:[-*+]|[0-9]{1,9}[.)])\s+(?:\[[ xX]\]\s+)?"#, "")  // list items, tasks
+        sub(#"`+([^`]*)`+"#, "$1")                                    // code
+        sub(#"(\*\*|__|~~)(?=\S)(.+?)(?<=\S)\1"#, "$2")               // bold, strikethrough
+        sub(#"(?<![\w*])\*(?=\S)(.+?)(?<=\S)\*(?![\w*])"#, "$1")      // italic *a*
+        sub(#"(?<![\w_])_(?=\S)(.+?)(?<=\S)_(?![\w_])"#, "$1")        // italic _a_ (snake_case stays)
+        sub(#"\\([\\`*_{}\[\]()#+\-.!|<>~])"#, "$1")                  // escapes
+        if t.contains("|") { sub(#"\s*\|\s*"#, " ") }                // a table row: its cells
+        return t.trimmingCharacters(in: CharacterSet(charactersIn: "#>*-_`|~ \t"))
+    }
+}
+
+/// NSAttributedString (as RTF or HTML imports it) to CommonMark with GitHub tables.
+enum MarkdownWriter {
+    /// `web`: the text came as HTML, i.e. from a web page, whose links may be anything the page's author wrote.
+    static func markdown(_ s: NSAttributedString, web: Bool) -> String {
+        let text = s.string as NSString
+        let body = baseFontSize(s)
+        var out: [String] = []
+        var table: (id: ObjectIdentifier, rows: [Int: [Int: String]])? = nil
+        var pos = 0
+        var lastWasHeading = false, lastWasList = false, lastSpacing: CGFloat = 0
+        func flushTable() {
+            guard let t = table else { return }
+            if let last = out.last, !last.isEmpty { out.append("") }
+            out.append(renderTable(t.rows))
+            out.append("")
+            table = nil
+        }
+        while pos < text.length {
+            let para = text.paragraphRange(for: NSRange(location: pos, length: 0))
+            pos = NSMaxRange(para)
+            var content = para
+            while content.length > 0, let c = Unicode.Scalar(text.character(at: NSMaxRange(content) - 1)),
+                  CharacterSet.newlines.contains(c) { content.length -= 1 }
+            let style = content.length > 0 ? s.attribute(.paragraphStyle, at: content.location, effectiveRange: nil) as? NSParagraphStyle
+                                           : (para.length > 0 ? s.attribute(.paragraphStyle, at: para.location, effectiveRange: nil) as? NSParagraphStyle : nil)
+            // Tables: every cell is its own paragraph carrying an NSTextTableBlock.
+            if let cell = style?.textBlocks.last as? NSTextTableBlock {
+                let id = ObjectIdentifier(cell.table)
+                if table?.id != id { flushTable(); table = (id, [:]) }
+                let inline = inlineMarkdown(s, content, web: web).replacingOccurrences(of: "|", with: "\\|")
+                let prev = table!.rows[cell.startingRow]?[cell.startingColumn]
+                table!.rows[cell.startingRow, default: [:]][cell.startingColumn] = prev.map { $0 + "<br>" + inline } ?? inline
+                continue
+            }
+            if table != nil { flushTable(); lastWasHeading = false; lastWasList = false; lastSpacing = 0 }
+            if content.length == 0 { out.append(""); continue }
+            var line = inlineMarkdown(s, content, web: web)
+            var lead = ""
+            if let lists = style?.textLists, let list = lists.last {
+                // At most 16 levels deep: 20 000 nested lists wrote 40 MB of indentation (monkey 2026-11-29); no document
+                // a person reads nests deeper, and items further in stay items, at the 16th level.
+                let depth = String(repeating: "    ", count: min(lists.count - 1, 16))
+                // RTF and HTML imports write the marker into the text itself («\t•\t», «\t1.\t»); it is replaced, not doubled.
+                let marker = list.markerFormat.rawValue
+                let ordered = marker.contains("decimal") || marker.contains("roman") || marker.contains("alpha")
+                if let m = line.range(of: #"^\s*([0-9]+|[a-zA-Z]{1,4})?[.)]?\s*[•◦▪‣⁃∙·\-–—*]?\s*\t"#, options: .regularExpression) {
+                    line.removeSubrange(m)
+                }
+                lead = depth + (ordered ? "\(s.itemNumber(in: list, at: content.location)). " : "- ")
+            } else if let level = headingLevel(s, content, body) {
+                line = plainText(s, content)
+                lead = String(repeating: "#", count: level) + " "
+            }
+            // A blank line where the source keeps paragraphs apart (HTML <p>, RTF space after) and around headings,
+            // so Markdown does not run them together; lines of plain text set close (Notes, TextEdit) stay one per line.
+            let isList = !(style?.textLists.isEmpty ?? true), isHeading = lead.hasPrefix("#")
+            if let last = out.last, !last.isEmpty,
+               isHeading || lastWasHeading || isList != lastWasList || (!isList && (lastSpacing > 0 || (style?.paragraphSpacingBefore ?? 0) > 0)) {
+                out.append("")
+            }
+            out.append(lead + line)
+            lastWasHeading = isHeading; lastWasList = isList; lastSpacing = style?.paragraphSpacing ?? 0
+        }
+        flushTable()
+        // At most one blank line in a row; none at the ends.
+        var md = out.joined(separator: "\n")
+        while md.contains("\n\n\n") { md = md.replacingOccurrences(of: "\n\n\n", with: "\n\n") }
+        return md.trimmingCharacters(in: .newlines) + "\n"
+    }
+
+    /// The size most of the characters are set in: the body text, against which headings are measured.
+    static func baseFontSize(_ s: NSAttributedString) -> CGFloat {
+        var count: [CGFloat: Int] = [:]
+        s.enumerateAttribute(.font, in: NSRange(location: 0, length: s.length)) { v, r, _ in
+            if let f = v as? NSFont { count[f.pointSize.rounded(), default: 0] += r.length }
+        }
+        return count.max { $0.value < $1.value }?.key ?? 13
+    }
+
+    /// A short paragraph set wholly bigger than the body text is a heading; bold at body size stays emphasis.
+    static func headingLevel(_ s: NSAttributedString, _ r: NSRange, _ body: CGFloat) -> Int? {
+        guard r.length <= 200, body > 0 else { return nil }
+        var size: CGFloat = .greatestFiniteMagnitude
+        s.enumerateAttribute(.font, in: r) { v, _, _ in size = min(size, (v as? NSFont)?.pointSize ?? body) }
+        let k = size / body
+        // Steps of the HTML default sizes (h1 2em, h2 1.5em, h3 1.17em) and Notes' Title, Heading, Subheading.
+        if k >= 1.75 { return 1 }
+        if k >= 1.35 { return 2 }
+        if k >= 1.12 { return 3 }
+        return nil
+    }
+
+    static func plainText(_ s: NSAttributedString, _ r: NSRange) -> String {
+        (s.string as NSString).substring(with: r).trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Runs of one style become one span (neighbouring runs of the same style are joined first, so a word split into
+    /// two runs by the source app does not read «**a****b**»); the marks go outside the span's spaces, as CommonMark needs.
+    static func inlineMarkdown(_ s: NSAttributedString, _ r: NSRange, web: Bool) -> String {
+        let text = s.string as NSString
+        var runs: [(open: String, close: String, link: String, text: String)] = []
+        s.enumerateAttributes(in: r) { a, run, _ in
+            var t = text.substring(with: run).replacingOccurrences(of: "\u{2028}", with: "  \n")
+            t = t.replacingOccurrences(of: "\u{FFFC}", with: "")  // attachment placeholders: pictures are not kept
+            guard !t.isEmpty else { return }
+            let traits = (a[.font] as? NSFont)?.fontDescriptor.symbolicTraits ?? []
+            var open = "", close = ""
+            if traits.contains(.monoSpace) { open = "`"; close = "`" } else {
+                if traits.contains(.bold) { open += "**"; close = "**" + close }
+                if traits.contains(.italic) || (a[.obliqueness] as? CGFloat ?? 0) > 0 { open += "*"; close = "*" + close }
+                if (a[.strikethroughStyle] as? Int ?? 0) != 0 { open += "~~"; close = "~~" + close }
+            }
+            let link = safeLink((a[.link] as? URL)?.absoluteString ?? (a[.link] as? String) ?? "", web: web)
+            if let last = runs.last, last.open == open, last.link == link {
+                runs[runs.count - 1].text += t
+            } else {
+                runs.append((open, close, link, t))
+            }
+        }
+        var out = ""
+        for run in runs {
+            let t = run.text
+            let core = t.trimmingCharacters(in: .whitespaces)
+            if core.isEmpty { out += t; continue }
+            let leading = String(t.prefix { $0 == " " || $0 == "\t" })
+            let trailing = String(String(t.reversed()).prefix { $0 == " " || $0 == "\t" })
+            var span = run.open + core + run.close
+            if !run.link.isEmpty {
+                // The address with the characters that would end it early or break it encoded; the text with its
+                // brackets escaped, so a «]» in it does not close the link (security pass 2026-11-29).
+                var url = run.link
+                for (c, e) in [("%", "%25"), (" ", "%20"), ("(", "%28"), (")", "%29"), ("<", "%3C"), (">", "%3E")] {
+                    url = url.replacingOccurrences(of: c, with: e)
+                }
+                url = url.replacingOccurrences(of: "%25(?=[0-9A-Fa-f]{2})", with: "%", options: .regularExpression)
+                let label = run.open + core.replacingOccurrences(of: #"([\\\[\]])"#, with: "\\\\$1", options: .regularExpression) + run.close
+                span = run.link == core ? "<\(url)>" : "[\(label)](\(url))"
+            }
+            out += leading + span + trailing
+        }
+        return out
+    }
+
+    /// A link is kept only where clicking it in a Markdown viewer is safe. From a web page (HTML): http, https and
+    /// mailto only, the schemes a page's text links to; a javascript: or data: link, or one relative to the page that
+    /// the import could not resolve, is dropped and its text stays. From native apps (RTF) their own schemes stay
+    /// (applenotes:, message:, file:), the reason the link was made; only the ones that run code go.
+    static func safeLink(_ link: String, web: Bool) -> String {
+        guard let colon = link.firstIndex(of: ":") else { return "" }
+        let scheme = link[..<colon].lowercased()
+        if web { return ["http", "https", "mailto"].contains(scheme) ? link : "" }
+        return ["javascript", "vbscript", "data"].contains(scheme) ? "" : link
+    }
+
+    static func renderTable(_ rows: [Int: [Int: String]]) -> String {
+        let width = (rows.values.compactMap { $0.keys.max() }.max() ?? 0) + 1
+        var lines: [String] = []
+        for (i, r) in rows.keys.sorted().enumerated() {
+            var cells = (0..<width).map { rows[r]?[$0] ?? "" }
+            // A header row is bold by itself; the marks would only repeat it.
+            if i == 0 { cells = cells.map { $0.hasPrefix("**") && $0.hasSuffix("**") && $0.count > 4 ? String($0.dropFirst(2).dropLast(2)) : $0 } }
+            lines.append("| " + cells.joined(separator: " | ") + " |")
+            if i == 0 { lines.append("|" + String(repeating: " --- |", count: width)) }
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// Pasteboard HTML without anything that makes the HTML import fetch: on macOS 13 the import loads stylesheets,
+/// @import, pictures, posters and backgrounds over the network through WebKit's own network process, which the helper's
+/// sandbox (no network entitlement) does not cover; measured 2026-11-29 with a local listener: the real helper's import
+/// fetched /css, /import, /img.png, /poster, /bg. macOS 27.2 fetched nothing even unsandboxed. A page could otherwise
+/// learn that and when its text was saved. A byte scan, not a parser: tags and their attributes are read as HTML reads
+/// them (quoted, unquoted, bare), text and comments are copied untouched, so only references go.
+enum HTMLScrub {
+    /// Elements dropped whole: they only fetch or run. script's content goes with it.
+    static let dropTags: Set<String> = ["link", "script", "base"]
+    /// Attributes that fetch (href is kept on a and area: a link fetches nothing until clicked).
+    static let dropAttrs: Set<String> = ["src", "srcset", "srcdoc", "poster", "background", "data", "lowsrc", "dynsrc",
+        "ping", "manifest", "codebase", "code", "archive", "imagesrcset", "http-equiv", "xlink:href", "href"]
+    /// Elements whose content is text, not markup (a «<img» inside a textarea is two words).
+    static let rawText: Set<String> = ["script", "style", "textarea", "title", "xmp"]
+    /// CSS that fetches: url(), image-set() (strings work there too), @import, src(), cross-fade().
+    static let cssFetch = ["url(", "image-set(", "@import", "src(", "cross-fade("]
+
+    static func scrub(_ data: Data) -> Data {
+        let b = [UInt8](data), n = b.count
+        var out = [UInt8](); out.reserveCapacity(n)
+        var i = 0
+        func lower(_ r: Range<Int>) -> String { String(decoding: b[r], as: UTF8.self).lowercased() }
+        func isNameStart(_ c: UInt8) -> Bool { (c | 0x20) >= 0x61 && (c | 0x20) <= 0x7A }
+        func isSpace(_ c: UInt8) -> Bool { c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0C || c == 0x0D }
+        func find(_ pattern: String, from: Int, caseless: Bool) -> Int? {
+            let p = Array(pattern.utf8), m = p.count
+            guard m > 0, from + m <= n else { return nil }
+            var k = from
+            while k + m <= n {
+                var j = 0
+                while j < m, (caseless ? b[k + j] | 0x20 : b[k + j]) == p[j] { j += 1 }
+                if j == m { return k }
+                k += 1
+            }
+            return nil
+        }
+        while i < n {
+            guard b[i] == 0x3C else {                                   // text up to the next «<»
+                let next = b[i...].firstIndex(of: 0x3C) ?? n
+                out.append(contentsOf: b[i..<next]); i = next; continue
+            }
+            if i + 3 < n, b[i + 1] == 0x21, b[i + 2] == 0x2D, b[i + 3] == 0x2D {  // <!-- … -->
+                let end = find("-->", from: i + 4, caseless: false).map { $0 + 3 } ?? n
+                out.append(contentsOf: b[i..<end]); i = end; continue
+            }
+            var j = i + 1
+            let closing = j < n && b[j] == 0x2F
+            if closing { j += 1 }
+            guard j < n, isNameStart(b[j]) else { out.append(b[i]); i += 1; continue }  // «<» that opens no tag
+            let nameStart = j
+            while j < n, !isSpace(b[j]), b[j] != 0x2F, b[j] != 0x3E { j += 1 }
+            let nameEnd = j, name = lower(nameStart..<j)
+            // Attributes, as the HTML tokenizer splits them.
+            var attrs: [(name: String, range: Range<Int>, value: Range<Int>?)] = []
+            var selfClosing = false
+            while j < n {
+                while j < n, isSpace(b[j]) || b[j] == 0x2F { if b[j] == 0x2F { selfClosing = true }; j += 1 }
+                guard j < n, b[j] != 0x3E else { break }
+                selfClosing = false
+                let aStart = j
+                j += 1
+                while j < n, !isSpace(b[j]), b[j] != 0x2F, b[j] != 0x3E, b[j] != 0x3D { j += 1 }
+                let aName = lower(aStart..<j)
+                var k = j
+                while k < n, isSpace(b[k]) { k += 1 }
+                var value: Range<Int>? = nil
+                if k < n, b[k] == 0x3D {
+                    k += 1
+                    while k < n, isSpace(b[k]) { k += 1 }
+                    if k < n, b[k] == 0x22 || b[k] == 0x27 {
+                        let q = b[k], vStart = k + 1
+                        let vEnd = b[vStart...].firstIndex(of: q) ?? n
+                        value = vStart..<vEnd; k = min(vEnd + 1, n)
+                    } else {
+                        let vStart = k
+                        while k < n, !isSpace(b[k]), b[k] != 0x3E { k += 1 }
+                        value = vStart..<k
+                    }
+                    j = k
+                }
+                attrs.append((aName, aStart..<j, value))
+            }
+            let tagEnd = min(j + 1, n)                                   // past «>»
+            if closing {
+                if !dropTags.contains(name) { out.append(contentsOf: b[i..<tagEnd]) }
+                i = tagEnd; continue
+            }
+            if !dropTags.contains(name) {
+                out.append(contentsOf: b[i..<nameEnd])
+                for a in attrs {
+                    if dropAttrs.contains(a.name) && !(a.name == "href" && (name == "a" || name == "area")) { continue }
+                    if a.name == "style", let v = a.value, fetches(css: cssDecode(decodeEntities(lower(v)))) { continue }
+                    // A meta that names the charset stays; refresh and the rest go (a refresh is a fetch).
+                    if a.name == "http-equiv", let v = a.value, lower(v).trimmingCharacters(in: .whitespaces) == "content-type" {
+                        out.append(0x20); out.append(contentsOf: b[a.range]); continue
+                    }
+                    out.append(0x20); out.append(contentsOf: b[a.range])
+                }
+                if selfClosing { out.append(0x2F) }
+                out.append(0x3E)
+            }
+            i = tagEnd
+            if rawText.contains(name) {                                  // its content, up to its own end tag
+                let close = find("</" + name, from: i, caseless: true) ?? n
+                if name == "style" {
+                    // Renamed, then read with its escapes resolved: what still spells a fetch («u\72l(») drops the sheet.
+                    let css = neutralize(css: String(decoding: b[i..<close], as: UTF8.self))
+                    if !fetches(css: cssDecode(css).lowercased()) { out.append(contentsOf: Array(css.utf8)) }
+                } else if name != "script" {
+                    out.append(contentsOf: b[i..<close])
+                }
+                i = close
+                if name == "script", close < n {                         // the end tag goes with the script
+                    i = (b[close...].firstIndex(of: 0x3E) ?? (n - 1)) + 1
+                }
+            }
+        }
+        return Data(out)
+    }
+
+    /// CSS (lowercased, entities and escapes resolved) that would load something; the renamed «x-url(» does not.
+    static func fetches(css: String) -> Bool {
+        css.range(of: #"(?<!x-)(?:url|image-set|src|cross-fade)\(|@import"#, options: .regularExpression) != nil
+    }
+
+    /// CSS escapes resolved («\75 rl(» is «url(» to CSS): «\» and 1-6 hex digits and one space, or «\» and a character.
+    static func cssDecode(_ s: String) -> String {
+        guard s.contains("\\") else { return s }
+        var out = String.UnicodeScalarView(), it = Array(s.unicodeScalars), k = 0
+        while k < it.count {
+            guard it[k] == "\\", k + 1 < it.count else { out.append(it[k]); k += 1; continue }
+            var h = k + 1, hex = ""
+            while h < it.count, hex.count < 6, it[h].properties.isASCIIHexDigit { hex.unicodeScalars.append(it[h]); h += 1 }
+            if !hex.isEmpty {
+                out.append(UInt32(hex, radix: 16).flatMap(Unicode.Scalar.init) ?? "\u{FFFD}")
+                if h < it.count, it[h] == " " || it[h] == "\n" || it[h] == "\t" { h += 1 }
+                k = h
+            } else if it[k + 1] == "\n" { k += 2 } else { out.append(it[k + 1]); k += 2 }
+        }
+        return String(out)
+    }
+
+    /// A stylesheet with its fetching functions renamed into ones CSS does not know, so only those declarations drop.
+    static func neutralize(css: String) -> String {
+        var s = css
+        for f in cssFetch {
+            s = s.replacingOccurrences(of: f, with: f.hasPrefix("@") ? "@x-" + f.dropFirst() : "x-" + f, options: .caseInsensitive)
+        }
+        return s
+    }
+
+    /// Character references in an attribute value, as the HTML parser decodes them before CSS reads the value.
+    static func decodeEntities(_ s: String) -> String {
+        guard s.contains("&") else { return s }
+        var out = "", rest = Substring(s)
+        let named = ["quot": "\"", "amp": "&", "apos": "'", "lt": "<", "gt": ">", "lpar": "(", "rpar": ")",
+                     "colon": ":", "sol": "/", "bsol": "\\", "commat": "@", "nbsp": " ", "tab": "\t", "newline": "\n"]
+        while let amp = rest.firstIndex(of: "&") {
+            out += rest[..<amp]
+            let after = rest[rest.index(after: amp)...]
+            let ref = after.prefix { $0.isLetter || $0.isNumber || $0 == "#" }
+            var tail = after.dropFirst(ref.count)
+            if tail.first == ";" { tail = tail.dropFirst() }
+            if ref.hasPrefix("#") {
+                let digits = ref.dropFirst()
+                let code = digits.hasPrefix("x") ? UInt32(digits.dropFirst(), radix: 16) : UInt32(digits)
+                if let code, let u = Unicode.Scalar(code) { out.unicodeScalars.append(u); rest = tail; continue }
+            } else if let v = named[String(ref)] { out += v; rest = tail; continue }
+            out += "&"; rest = after
+        }
+        return out + rest
+    }
+}
+
+/// Errors of a windowless helper, shown without blocking: one alert window, not modal, that gathers every failure until
+/// it is closed. runModal froze the helper's main thread, so every later caller's Services call hung behind it
+/// (monkey 2026-11-29: the folder deleted mid-burst left 11 callers without an answer). While it is on screen the
+/// helper stays, so the person can read it; saves go on beside it.
+final class ErrorPanel: NSObject {
+    private var alert: NSAlert?
+    private var count = 0
+    private var reasons: [String] = []
+    var isShown: Bool { alert != nil }
+
+    func add(_ reason: String) {
+        count += 1
+        if !reasons.contains(reason) { reasons.append(reason) }
+        let a: NSAlert
+        if let alert { a = alert } else {
+            a = NSAlert()
+            a.alertStyle = .warning
+            let ok = a.addButton(withTitle: "OK")
+            ok.target = self; ok.action = #selector(close)
+            alert = a
+        }
+        a.messageText = count == 1 ? "The selection was not saved." : "\(count) selections were not saved."
+        // The distinct reasons, the latest last; a burst against a deleted folder is one line, not twenty.
+        a.informativeText = reasons.suffix(5).joined(separator: "\n")
+        a.layout()
+        let w = a.window
+        if !w.isVisible { w.level = .floating; w.center() }
+        NSApp.activate(ignoringOtherApps: true)
+        w.makeKeyAndOrderFront(nil)
+    }
+
+    @objc func close() {
+        alert?.window.orderOut(nil)
+        alert = nil; count = 0; reasons = []
+    }
+}

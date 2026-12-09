@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><!-- nosemgrep: ATS-consider-pinning (no network connection is made by this bundle, so there is nothing to pin) -->
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.geragaraza.SaveAsMarkdown.Service</string>
+	<key>CFBundleExecutable</key>
+	<string>Save as Markdown Service</string>
+	<key>CFBundleName</key>
+	<string>Save as Markdown</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>VERSION</string>
+	<key>CFBundleVersion</key>
+	<string>BUILD</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>LSBackgroundOnly</key>
+	<true/>
+	<!-- «Save as Markdown» for selected text in any app that offers it to Services (SaveService.swift).
+	     Send types in the order they are preferred: RTF (native text views), HTML (WebKit), plain text (everything).
+	     NSRequiredContext, even empty, lets the item count as switched on when the app is installed.
+	     NSTimeout 10 min: only the copy of the selection happens while the other app waits, but 22 million characters
+	     through the pasteboard must not be cut by the 30 s default. -->
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict><key>default</key><string>Save as Markdown</string></dict>
+			<key>NSMessage</key>
+			<string>saveAsMarkdown</string>
+			<key>NSPortName</key>
+			<string>Save as Markdown</string>
+			<key>NSSendTypes</key>
+			<array>
+				<string>public.rtf</string>
+				<string>public.html</string>
+				<string>public.utf8-plain-text</string>
+			</array>
+			<key>NSRequiredContext</key>
+			<dict/>
+			<key>NSTimeout</key>
+			<string>600000</string>
+		</dict>
+	</array>
+</dict>
+</plist>

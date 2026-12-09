@@ -1,0 +1,11 @@
+.DS_Store
+out/
+.dd/
+vendor/
+*.app
+*.dmg
+.release
+appcast.xml
+*.mp4
+*.mov
+docs/icon-style-*
