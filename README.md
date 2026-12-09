@@ -15,7 +15,7 @@ save-as-markdown-cli safari-settings
 
 Or download [`SaveAsMarkdown.dmg`](https://github.com/geragarazagh/save-as-markdown-cli/releases/latest/download/SaveAsMarkdown.dmg).
 
-Turn the extension on in Safari’s settings.
+After a Homebrew install, open the app once and add its extension as `brew info save-as-markdown-cli` shows; then turn the extension on in Safari’s settings.
 
 ## Commands
 
