@@ -420,7 +420,7 @@ enum HTMLScrub {
                 out.append(contentsOf: b[i..<nameEnd])
                 for a in attrs {
                     if dropAttrs.contains(a.name) && !(a.name == "href" && (name == "a" || name == "area")) { continue }
-                    if a.name == "style", let v = a.value, fetches(css: cssDecode(decodeEntities(lower(v)))) { continue }
+                    if a.name == "style", let v = a.value, fetches(css: cssDecode(decodeEntities(lower(v))).lowercased()) { continue }   // escapes can spell upper case: «\55rl(»
                     // A meta that names the charset stays; refresh and the rest go (a refresh is a fetch).
                     if a.name == "http-equiv", let v = a.value, lower(v).trimmingCharacters(in: .whitespaces) == "content-type" {
                         out.append(0x20); out.append(contentsOf: b[a.range]); continue
