@@ -325,8 +325,10 @@ enum HTMLScrub {
     /// Attributes that fetch (href is kept on a and area: a link fetches nothing until clicked).
     static let dropAttrs: Set<String> = ["src", "srcset", "srcdoc", "poster", "background", "data", "lowsrc", "dynsrc",
         "ping", "manifest", "codebase", "code", "archive", "imagesrcset", "http-equiv", "xlink:href", "href"]
-    /// Elements whose content is text, not markup (a «<img» inside a textarea is two words).
-    static let rawText: Set<String> = ["script", "style", "textarea", "title", "xmp"]
+    /// Elements whose content is text, not markup (a «<img» inside a textarea is two words). iframe, noembed and noframes
+    /// are raw text to HTML too: read as markup here, «<noembed><!--</noembed><img src=…>» made the scrub copy the rest
+    /// as one comment, picture and all, while HTML ended the noembed and loaded the picture.
+    static let rawText: Set<String> = ["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes"]
     /// CSS that fetches: url(), image-set() (strings work there too), @import, src(), cross-fade().
     static let cssFetch = ["url(", "image-set(", "@import", "src(", "cross-fade("]
 
