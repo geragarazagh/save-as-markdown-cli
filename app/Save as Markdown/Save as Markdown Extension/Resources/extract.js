@@ -19,7 +19,9 @@
   const header = (title) => `# ${title}\n\n${href()}\n${stamp()}\n\n`;
   const tidy = (md) => md
     .replace(/!\[[^\]]*\]\((?:<data:[^>]*>|data:[^)]*)\)/g, "")  // inline pictures as data: URLs, «<…>» form too
-    .replace(/\]\(([^)\s]+)/g, (m, u) => { try { return "](" + decodeURI(u); } catch (e) { return m; } })
+    // An address is shown decoded only when that keeps it one Markdown link: «%20», «%0A», «%29» or «%5C» decoded
+    // to a space, a line break, «)» or «\» ended or broke the link («Annual%20Report.pdf» was no link any more).
+    .replace(/\]\(([^)\s]+)/g, (m, u) => { try { const d = decodeURI(u); return /[\s\x00-\x1f\x7f)\\]/.test(d) ? m : "](" + d; } catch (e) { return m; } })
     .replace(/\[\]\((https?:[^)]*)\)/g, "[↗]($1)")              // links without text (citation chips)
     .replace(/\n{3,}/g, "\n\n").trim();
 
