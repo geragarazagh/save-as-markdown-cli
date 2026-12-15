@@ -2,7 +2,7 @@
 
 # Save as Markdown CLI
 
-Save as Markdown without its window: a Markdown clipper for Mac, set from the command line by a person or an agent. Save as Markdown in the right-click menu turns a Safari page or text selected in any app into a .md file, links and tables kept, a YouTube video with its transcript.
+Markdown clipper for Mac without a window, set from the command line by a person or an agent: a right-click saves a Safari page, a YouTube video with its transcript, or text selected in any app as a .md file.
 
 Apple silicon.
 
