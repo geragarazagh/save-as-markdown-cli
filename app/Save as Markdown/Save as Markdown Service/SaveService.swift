@@ -496,14 +496,21 @@ enum HTMLScrub {
         while let amp = rest.firstIndex(of: "&") {
             out += rest[..<amp]
             let after = rest[rest.index(after: amp)...]
-            let ref = after.prefix { $0.isLetter || $0.isNumber || $0 == "#" }
+            if after.first == "#" {
+                // A numeric reference ends at its first character that is no digit, «;» or not: HTML reads «&#117rl(» as
+                // «url(», which taken with its letters as one reference («#117rl») passed the style on unscrubbed.
+                let hex = after.dropFirst().first == "x" || after.dropFirst().first == "X"
+                let body = after.dropFirst(hex ? 2 : 1)
+                let digits = body.prefix { $0.isASCII && (hex ? $0.isHexDigit : $0.isNumber) }
+                var tail = body.dropFirst(digits.count)
+                if tail.first == ";" { tail = tail.dropFirst() }
+                if let code = UInt32(digits, radix: hex ? 16 : 10), let u = Unicode.Scalar(code) { out.unicodeScalars.append(u); rest = tail; continue }
+                out += "&"; rest = after; continue
+            }
+            let ref = after.prefix { $0.isLetter || $0.isNumber }
             var tail = after.dropFirst(ref.count)
             if tail.first == ";" { tail = tail.dropFirst() }
-            if ref.hasPrefix("#") {
-                let digits = ref.dropFirst()
-                let code = digits.hasPrefix("x") ? UInt32(digits.dropFirst(), radix: 16) : UInt32(digits)
-                if let code, let u = Unicode.Scalar(code) { out.unicodeScalars.append(u); rest = tail; continue }
-            } else if let v = named[String(ref)] { out += v; rest = tail; continue }
+            if let v = named[String(ref)] { out += v; rest = tail; continue }
             out += "&"; rest = after
         }
         return out + rest
