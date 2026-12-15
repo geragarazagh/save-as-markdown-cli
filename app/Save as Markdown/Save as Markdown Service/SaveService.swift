@@ -343,7 +343,8 @@ enum HTMLScrub {
             var k = from
             while k + m <= n {
                 var j = 0
-                while j < m, (caseless ? b[k + j] | 0x20 : b[k + j]) == p[j] { j += 1 }
+                // Only letters fold: «| 0x20» on any byte also read the controls 0x1C and 0x0F as «<» and «/».
+                while j < m, (caseless && isNameStart(b[k + j]) ? b[k + j] | 0x20 : b[k + j]) == p[j] { j += 1 }
                 if j == m { return k }
                 k += 1
             }
@@ -429,7 +430,14 @@ enum HTMLScrub {
             }
             i = tagEnd
             if rawText.contains(name) {                                  // its content, up to its own end tag
-                let close = find("</" + name, from: i, caseless: true) ?? n
+                // HTML ends it only at «</name» followed by a space, «/» or «>»: «</stylex>» is still the sheet's text,
+                // and ending there passed the CSS after it («{}body{background:url(…)}») on as page text, unscrubbed.
+                var close = find("</" + name, from: i, caseless: true) ?? n
+                while close < n {
+                    let after = close + 2 + name.utf8.count
+                    if after >= n || isSpace(b[after]) || b[after] == 0x2F || b[after] == 0x3E { break }
+                    close = find("</" + name, from: close + 1, caseless: true) ?? n
+                }
                 if name == "style" {
                     // Renamed, then read with its escapes resolved: what still spells a fetch («u\72l(») drops the sheet.
                     let css = neutralize(css: String(decoding: b[i..<close], as: UTF8.self))
