@@ -444,6 +444,12 @@ enum HTMLScrub {
                     // Renamed, then read with its escapes resolved: what still spells a fetch («u\72l(») drops the sheet.
                     let css = neutralize(css: String(decoding: b[i..<close], as: UTF8.self))
                     if !fetches(css: cssDecode(css).lowercased()) { out.append(contentsOf: Array(css.utf8)) }
+                } else if ["iframe", "noembed", "noframes"].contains(name) {
+                    // Inside <svg> or <math> these are no raw text, and «<img …>» in them breaks out to HTML: each «<»
+                    // goes as «&lt;» (their content is never shown, so nothing visible changes).
+                    for c in b[i..<close] {
+                        if c == 0x3C { out.append(contentsOf: Array("&lt;".utf8)) } else { out.append(c) }
+                    }
                 } else if name != "script" {
                     out.append(contentsOf: b[i..<close])
                 }
