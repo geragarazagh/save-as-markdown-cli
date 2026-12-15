@@ -355,7 +355,20 @@ enum HTMLScrub {
                 out.append(contentsOf: b[i..<next]); i = next; continue
             }
             if i + 3 < n, b[i + 1] == 0x21, b[i + 2] == 0x2D, b[i + 3] == 0x2D {  // <!-- … -->
-                let end = find("-->", from: i + 4, caseless: false).map { $0 + 3 } ?? n
+                // Ended where HTML ends it: «<!-->» and «<!--->» are whole comments and «--!>» closes one too. Read on to
+                // the next «-->», «<!--><img src=…>-->» kept the tag untouched while the import parsed it as a picture.
+                var k = i + 4, end = n
+                if k < n, b[k] == 0x3E { end = k + 1 }
+                else if k + 1 < n, b[k] == 0x2D, b[k + 1] == 0x3E { end = k + 2 }
+                else {
+                    while k + 2 < n {
+                        if b[k] == 0x2D, b[k + 1] == 0x2D {
+                            if b[k + 2] == 0x3E { end = k + 3; break }
+                            if k + 3 < n, b[k + 2] == 0x21, b[k + 3] == 0x3E { end = k + 4; break }
+                        }
+                        k += 1
+                    }
+                }
                 out.append(contentsOf: b[i..<end]); i = end; continue
             }
             var j = i + 1
