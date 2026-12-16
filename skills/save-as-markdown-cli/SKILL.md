@@ -7,7 +7,7 @@ compatibility: "Apple silicon Mac, macOS 13+, with Save as Markdown's CLI editio
 
 # Save as Markdown (CLI edition)
 
-Save as Markdown puts «Save as Markdown» into the right-click menu: in Safari (a Safari Web Extension) it saves the page, and on selected text in any app (a Services item) it saves the selection, as a `.md` file named «YYYY-MM-DD HH-MM-SS Title.md». The CLI edition has no window: every setting is a `save-as-markdown-cli` command, and updates install themselves silently. The system shows it as «Save as Markdown» with its icon. The windowed edition (`brew install geragarazagh/tap/save-as-markdown`) is the same app with a settings window; only one of the two is installed at a time (same bundle id, same settings).
+Save as Markdown puts «Save as Markdown» into the right-click menu: in Safari (a Safari Web Extension) it saves the page, and on selected text in any app (a Services item) it saves the selection, as a `.md` file named «YYYY-MM-DD HH-MM-SS Title.md». Title is the page's title in Safari, the selection's first line elsewhere. The CLI edition has no window: every setting is a `save-as-markdown-cli` command, and updates install themselves silently. The system shows it as «Save as Markdown» with its icon. The windowed edition (`brew install geragarazagh/tap/save-as-markdown`) is the same app with a settings window; only one of the two is installed at a time (same bundle id, same settings).
 
 ## Locate the CLI
 
@@ -18,6 +18,8 @@ save-as-markdown-cli --help
 If it is missing, install with `brew install geragarazagh/tap/save-as-markdown-cli`. The windowed edition has no command line.
 
 ## Set it up once
+
+After `brew install`, first run the two commands it prints (`brew info save-as-markdown-cli` shows them again): `open` registers the Services item, `pluginkit -a` the Safari extension. Then:
 
 ```sh
 save-as-markdown-cli status --json       # version, saveTo, folder, copy, safariExtension, lastUpdateCheck
@@ -41,4 +43,4 @@ Nothing runs in the background: Safari runs the extension, macOS starts the Serv
 
 ## Customizing & rebuilding from source
 
-Clone `https://github.com/geragarazagh/save-as-markdown-cli`, read `AGENTS.md`, run `./build` (full Xcode; Developer ID signing, as the extension and the app group need it).
+Clone `https://github.com/geragarazagh/save-as-markdown-cli`, read `AGENTS.md`, run `./build` (full Xcode with Icon Composer; the signing identity in `build`, the team in the Xcode project and the team prefix of the app group are the author's: put your own there, the extension and the app group need Developer ID signing).

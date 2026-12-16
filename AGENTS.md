@@ -1,6 +1,6 @@
 # AGENTS.md — Save as Markdown (CLI edition)
 
-Save as Markdown with no window: «Save as Markdown» in the right-click menu saves a Safari page (Safari Web Extension) or any app's selected text (Services item) as a .md file; every setting the window had is a `save-as-markdown-cli` command and Sparkle updates install silently. The windowed edition is a separate repo (geragarazagh/save-as-markdown); this one is a copy of its source (0.1 + the YouTube caption-language fix in extract.js) with the settings window cut out. A fix in the function code (the extension's Resources and handler, the Services helper, `Shared/MarkdownFile.swift` apart from `startAppForUpdates`) goes into both repos. Opus 5.5, 2026-12-09.
+Save as Markdown with no window: «Save as Markdown» in the right-click menu saves a Safari page (Safari Web Extension) or any app's selected text (Services item) as a .md file; every setting the window had is a `save-as-markdown-cli` command and Sparkle updates install silently. The windowed edition is a separate repo (geragarazagh/save-as-markdown); this one is a copy of its source with the settings window cut out. A fix in the function code (the extension's Resources and handler, the Services helper, `Shared/MarkdownFile.swift` apart from `startAppForUpdates`) goes into both repos. Opus 5.5, 2026-12-09.
 
 ## Architecture
 
