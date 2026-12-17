@@ -339,7 +339,7 @@ enum HTMLScrub {
         func lower(_ r: Range<Int>) -> String { String(decoding: b[r], as: UTF8.self).lowercased() }
         func isNameStart(_ c: UInt8) -> Bool { (c | 0x20) >= 0x61 && (c | 0x20) <= 0x7A }
         func isSpace(_ c: UInt8) -> Bool { c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0C || c == 0x0D }
-        func find(_ pattern: String, from: Int, caseless: Bool) -> Int? {
+        func find(_ pattern: String, from: Int, caseless: Bool, only: Bool = false) -> Int? {   // only: at `from` or nowhere
             let p = Array(pattern.utf8), m = p.count
             guard m > 0, from + m <= n else { return nil }
             var k = from
@@ -348,6 +348,7 @@ enum HTMLScrub {
                 // Only letters fold: «| 0x20» on any byte also read the controls 0x1C and 0x0F as «<» and «/».
                 while j < m, (caseless && isNameStart(b[k + j]) ? b[k + j] | 0x20 : b[k + j]) == p[j] { j += 1 }
                 if j == m { return k }
+                if only { return nil }
                 k += 1
             }
             return nil
@@ -373,6 +374,19 @@ enum HTMLScrub {
                     }
                 }
                 out.append(contentsOf: b[i..<end]); i = end; continue
+            }
+            // «<!…», «<?…» and «</» before no letter: HTML makes a comment of them that ends at the first «>», so in
+            // «<? <!-- ><img src=…> -->» the picture is live while the scrub took it for a comment's text. Dropped whole.
+            // CDATA in <svg> and <math> ends at «]]>» instead: only its opening goes, the rest is read as markup.
+            if i + 1 < n, b[i + 1] == 0x21 || b[i + 1] == 0x3F || (b[i + 1] == 0x2F && i + 2 < n && !isNameStart(b[i + 2])) {
+                if find("<![cdata[", from: i, caseless: true, only: true) != nil { i += 9 }
+                else {
+                    let end = (b[i...].firstIndex(of: 0x3E) ?? (n - 1)) + 1
+                    // The doctype stays: without it the page lays out in quirks mode.
+                    if find("<!doctype", from: i, caseless: true, only: true) != nil, !b[(i + 1)..<end].contains(0x3C) { out.append(contentsOf: b[i..<end]) }
+                    i = end
+                }
+                continue
             }
             var j = i + 1
             let closing = j < n && b[j] == 0x2F
@@ -413,11 +427,13 @@ enum HTMLScrub {
             }
             let tagEnd = min(j + 1, n)                                   // past «>»
             if closing {
-                if !dropTags.contains(name) { out.append(contentsOf: b[i..<tagEnd]) }
+                if name == "xmp" { out.append(contentsOf: Array("</pre>".utf8)) }
+                else if !dropTags.contains(name) { out.append(contentsOf: b[i..<tagEnd]) }
                 i = tagEnd; continue
             }
             if !dropTags.contains(name) {
-                out.append(contentsOf: b[i..<nameEnd])
+                // xmp goes as pre, the same look, whose text can be escaped (below).
+                out.append(contentsOf: name == "xmp" ? Array("<pre".utf8) : Array(b[i..<nameEnd]))
                 for a in attrs {
                     if dropAttrs.contains(a.name) && !(a.name == "href" && (name == "a" || name == "area")) { continue }
                     if a.name == "style", let v = a.value, fetches(css: cssDecode(decodeEntities(lower(v))).lowercased()) { continue }   // escapes can spell upper case: «\55rl(»
@@ -441,17 +457,22 @@ enum HTMLScrub {
                     close = find("</" + name, from: close + 1, caseless: true) ?? n
                 }
                 if name == "style" {
-                    // Renamed, then read with its escapes resolved: what still spells a fetch («u\72l(») drops the sheet.
-                    let css = neutralize(css: String(decoding: b[i..<close], as: UTF8.self))
-                    if !fetches(css: cssDecode(css).lowercased()) { out.append(contentsOf: Array(css.utf8)) }
-                } else if ["iframe", "noembed", "noframes"].contains(name) {
-                    // Inside <svg> or <math> these are no raw text, and «<img …>» in them breaks out to HTML: each «<»
-                    // goes as «&lt;» (their content is never shown, so nothing visible changes).
-                    for c in b[i..<close] {
-                        if c == 0x3C { out.append(contentsOf: Array("&lt;".utf8)) } else { out.append(c) }
-                    }
+                    // No «<» stays in a sheet: inside <svg> or <math> its content is markup, and «<img …>» there breaks out.
+                    // CSS needs it only in «<!--», which it ignores, and in a width range, nothing to a Markdown file.
+                    // Renamed, then read with its escapes resolved: what still spells a fetch («u\72l(») drops the sheet;
+                    // in <svg> character references are read too («&#117;rl(»).
+                    let css = neutralize(css: String(decoding: b[i..<close], as: UTF8.self)
+                        .replacingOccurrences(of: "<!--", with: " ").replacingOccurrences(of: "<", with: " "))
+                    if !fetches(css: cssDecode(css).lowercased()), !fetches(css: cssDecode(decodeEntities(css.lowercased())).lowercased()) { out.append(contentsOf: Array(css.utf8)) }
                 } else if name != "script" {
-                    out.append(contentsOf: b[i..<close])
+                    // Inside <svg> or <math> these are no raw text, and «<img …>» in them breaks out to HTML: each «<»
+                    // goes as «&lt;». textarea and title read it back as «<», pre (was xmp) too, once its «&» are
+                    // escaped as well; the content of the others is never shown.
+                    for c in b[i..<close] {
+                        if c == 0x3C { out.append(contentsOf: Array("&lt;".utf8)) }
+                        else if c == 0x26, name == "xmp" { out.append(contentsOf: Array("&amp;".utf8)) }
+                        else { out.append(c) }
+                    }
                 }
                 i = close
                 if name == "script", close < n {                         // the end tag goes with the script
