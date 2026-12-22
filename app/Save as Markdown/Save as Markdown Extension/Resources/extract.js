@@ -16,17 +16,16 @@
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
   };
   // decodeURI throws on a lone «%» («?q=100%»), which failed the whole save (security pass 2026-11-29): the raw address then.
-  // Nor is it decoded when that puts a space or a line break into it: «Annual%20Report.pdf» was cut at the space, and a
+  // What is no letter, a space or a line break, stays encoded: «Annual%20Report.pdf» was cut at the space, and a
   // link ending in «#%0A%0A## …» wrote its own lines into the file, above a page that never said them (2026-12-22).
-  const broken = /[\s\p{Cc}\p{Cf}]/u;
-  const href = () => { try { const d = decodeURI(location.href); return broken.test(d) ? location.href : d; } catch (e) { return location.href; } };
-  const header = (title) => `# ${title}\n\n${href()}\n${stamp()}\n\n`;
+  const href = () => { try { return decodeURI(location.href).replace(/[\s\p{Cc}\p{Cf}]/gu, encodeURIComponent); } catch (e) { return location.href; } };
+  const header = (title) => `# ${seen(title)}\n\n${href()}\n${stamp()}\n\n`;
   // Everything but fenced code goes through fn: spaces and blank lines are part of the code.
   const outsideCode = (md, fn) => {
     const out = []; let text = [], fence = null;
     const flush = () => { if (text.length) out.push(fn(text.join("\n"))); text = []; };
     for (const line of md.split("\n")) {
-      const m = line.match(/^\s*(`{3,}|~{3,})/);
+      const m = line.match(/^\s*(`{3,}(?!.*`)|~{3,})/);
       if (!fence && m) { flush(); fence = m[1]; out.push(line); }
       else if (fence) { out.push(line); if (m && m[1][0] === fence[0] && m[1].length >= fence.length && /^\s*[`~]+\s*$/.test(line)) fence = null; }
       else text.push(line);
@@ -36,7 +35,7 @@
   };
   // Characters nobody sees and a model reads: Unicode's tag letters spell whole sentences. The flags of England, Scotland
   // and Wales are written with them and stay.
-  const seen = (s) => s.replace(/(\u{1F3F4}[\u{E0020}-\u{E007F}]+)|[\u{E0000}-\u{E007F}]/gu, (m, flag) => flag || "");
+  const seen = (s) => s.replace(/(\u{1F3F4}[\u{E0061}-\u{E007A}]{4,6}\u{E007F})|[\u{E0000}-\u{E007F}]/gu, (m, flag) => flag || "");
   const tidy = (md) => outsideCode(seen(md), tidyText).trim();
   const tidyText = (md) => md
     .replace(/!\[[^\]]*\]\((?:<data:[^>]*>|data:[^)]*)\)/g, "")  // inline pictures as data: URLs, «<…>» form too
@@ -97,34 +96,40 @@
   }
 
   async function youtube() {
-    const title = clean((document.querySelector("ytd-watch-metadata h1") || {}).innerText) || document.title.replace(/ - YouTube$/, "");
-    let channel = clean((document.querySelector("ytd-watch-metadata ytd-channel-name a") || {}).innerText);
-    const subs = clean((document.querySelector("#owner-sub-count") || {}).innerText);
-    const info = clean((document.querySelector("ytd-watch-info-text #info") || document.querySelector("#info-container") || {}).innerText);
-    const likeBtn = document.querySelector("like-button-view-model button, #segmented-like-button button");
+    // YouTube keeps the watch page behind a Short, hidden, with the video before in it: a Short takes what Defuddle reads.
+    const watch = !/^\/shorts\//.test(location.pathname);
+    const $ = (css) => (watch && document.querySelector(css)) || null;
+    const title = clean(($("ytd-watch-metadata h1") || {}).innerText) || document.title.replace(/^\(\d+\) | - YouTube$/g, "");
+    const top = header(title);   // now, with the address: the person may go on to another video during the wait below
+    let channel = clean(($("ytd-watch-metadata ytd-channel-name a") || {}).innerText);
+    const subs = clean(($("#owner-sub-count") || {}).innerText);
+    const info = clean(($("ytd-watch-info-text #info") || $("#info-container") || {}).innerText);
+    const likeBtn = $("like-button-view-model button, #segmented-like-button button");
     const likes = likeBtn ? clean(likeBtn.getAttribute("aria-label")) : "";
-    // Read before the wait below: the person may go on to another video meanwhile.
-    const comments = loadedComments();
+    const comments = watch ? loadedComments() : [];
+    // Defuddle finds the video in a /watch or a /shorts/ address only.
+    const live = location.pathname.match(/^\/live\/([\w-]+)/);
+    const url = live ? `https://www.youtube.com/watch?v=${live[1]}` : location.href;
     let body = "";
     try {   // offline or refused: what the page itself shows is still saved, and the line below says what is missing
       // Pick the video's own caption language from its title (otherwise Defuddle prefers English when a video has
       // multiple manual tracks, e.g. en/de/pl/uk on a Ukrainian video) and strip styled <font> tags / zero-width spaces.
       const lang = /[іїєґ]/i.test(title) ? "uk" : /[а-яё]/i.test(title) ? "ru" : undefined;
-      const r = await new Cls(document.cloneNode(true), { url: location.href, markdown: true, ...(lang ? { language: lang } : {}) }).parseAsync();
+      const r = await new Cls(document.cloneNode(true), { url, markdown: true, ...(lang ? { language: lang } : {}) }).parseAsync();
       body = (r.content || "").replace(/\\?<\/?font\b[^>]*>/gi, "").replace(/\u200b+/g, "").replace(/[ \t]{2,}/g, " ");
       channel = channel || clean(r.author);   // Shorts lay the page out differently
     } catch (e) {}
-    const meta = [channel && `Channel: ${channel}${subs ? ` (${subs})` : ""}`, info, likes].filter(Boolean).join("\n");
+    const meta = [channel && `Channel: ${channel}${subs ? ` (${subs})` : ""}`, info, likes].filter(Boolean).map(seen).join("\n");
     if (!body && !meta && !comments.length) return { error: "The page has no text." };
     // A model handed a file without it answers about a video it never read.
-    const missing = /^#+ Transcript\b/m.test(body) ? "" : "\n\nTranscript: none";
+    const missing = /^#+ Transcript\b/m.test(body) ? "" : "\n\nTranscript: not captured";
     const cm = comments.length ? `\n\n## Comments (${comments.length} loaded on the page)\n\n${comments.join("\n")}` : "";
-    return { title, md: header(title) + (meta ? meta + "\n\n" : "") + tidy(body.replace(/^!\[\]\([^)]*\)\s*/, "")) + missing + cm };
+    return { title, md: top + (meta ? meta + "\n\n" : "") + tidy(body.replace(/^!\[\]\([^)]*\)\s*/, "")) + missing + cm };
   }
 
   // Anybody writes a comment: a picture or a tag in one is its text, not something a Markdown viewer loads.
   function loadedComments() {
-    const plain = (s) => seen(clean(s)).replace(/<|!(?=\[)/g, "\\$&");
+    const plain = (s) => seen(clean(s)).replace(/[<\\]|!(?=\[)/g, "\\$&");
     return [...document.querySelectorAll("ytd-comment-thread-renderer")].map((c) => {
       const a = plain((c.querySelector("#author-text") || {}).innerText);
       const t = plain((c.querySelector("#content-text") || {}).innerText);
@@ -183,19 +188,5 @@
     }
     if (/(^|\.)youtube\.com$/.test(location.hostname) && /^\/(watch$|shorts\/|live\/)/.test(location.pathname)) return youtube();
     return generic();
-  };
-
-  window.__saveAsMarkdownSelection = async () => {
-    const s = window.getSelection();
-    if (!s || s.isCollapsed) return window.__saveAsMarkdownPage();
-    const box = document.createElement("div");
-    for (let i = 0; i < s.rangeCount; i++) box.appendChild(s.getRangeAt(i).cloneContents());
-    // The selection brings hidden parts too; what the person did not see is not saved.
-    document.body.appendChild(box); box.style.cssText = "position:fixed;left:-99999px;top:0";
-    const seen = visibleClone(box); box.remove();
-    box.innerHTML = seen.innerHTML;
-    const title = clean(document.title) || location.hostname;
-    const md = tidy(toMd(box.innerHTML));
-    return md ? { title, md: header(title) + md } : window.__saveAsMarkdownPage();   // only a picture was selected
   };
 })();

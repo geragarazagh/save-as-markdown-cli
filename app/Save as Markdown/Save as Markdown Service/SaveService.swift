@@ -97,6 +97,10 @@ final class SaveService: NSObject {
                 .replacingOccurrences(of: #"(?m)^[ \t]+$"#, with: "", options: .regularExpression)
                 .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
         }
+        // Unicode's tag letters, which nobody sees and a model reads; the flags of England, Scotland and Wales use them (extract.js).
+        if md.unicodeScalars.contains(where: { (0xE0000...0xE007F).contains($0.value) }) {
+            md = md.replacingOccurrences(of: #"(\x{1F3F4}[\x{E0061}-\x{E007A}]{4,6}\x{E007F})|[\x{E0000}-\x{E007F}]"#, with: "$1", options: .regularExpression)
+        }
         return md
     }
 
@@ -199,7 +203,8 @@ enum MarkdownWriter {
             }
             // Lines set wholly in a monospaced font are code: one block, spaces kept, not a span per line, which Markdown
             // runs together into one paragraph. One such line alone stays a span (a command quoted in a text).
-            if style?.textLists.isEmpty ?? true, monospaced(s, content), inCode || nextIsCode(s, text, pos) {
+            if style?.textLists.isEmpty ?? true, monospaced(s, content), headingLevel(s, content, body) == nil, !hasLink(s, content),
+               inCode || nextIsCode(s, text, pos) {
                 inCode = true
                 code.append(text.substring(with: content).replacingOccurrences(of: "\u{2028}", with: "\n"))
                 continue
@@ -237,6 +242,13 @@ enum MarkdownWriter {
         // A code block is one item of `out`, so its own blank lines stay.
         let md = out.enumerated().filter { $0.offset == 0 || !$0.element.isEmpty || !out[$0.offset - 1].isEmpty }.map(\.element).joined(separator: "\n")
         return md.trimmingCharacters(in: .newlines) + "\n"
+    }
+
+    /// A page set in a monospaced font throughout has links and headings, and code has not: with them a line stays text.
+    static func hasLink(_ s: NSAttributedString, _ r: NSRange) -> Bool {
+        var found = false
+        s.enumerateAttribute(.link, in: r) { v, _, stop in if v != nil { found = true; stop.pointee = true } }
+        return found
     }
 
     static func monospaced(_ s: NSAttributedString, _ r: NSRange) -> Bool {
@@ -288,7 +300,7 @@ enum MarkdownWriter {
         let text = s.string as NSString
         var runs: [(open: String, close: String, link: String, text: String)] = []
         s.enumerateAttributes(in: r) { a, run, _ in
-            var t = text.substring(with: run).replacingOccurrences(of: "\u{2028}", with: "  \n")
+            var t = text.substring(with: run).replacingOccurrences(of: "\u{2028}", with: plain ? " " : "  \n")   // a heading is one line
             t = t.replacingOccurrences(of: "\u{FFFC}", with: "")  // attachment placeholders: pictures are not kept
             guard !t.isEmpty else { return }
             let traits = (a[.font] as? NSFont)?.fontDescriptor.symbolicTraits ?? []

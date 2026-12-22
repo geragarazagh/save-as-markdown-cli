@@ -30,20 +30,22 @@ async function badge(tabId, text, color) {
 }
 
 // The person right-clicked and looks at the page: the «!» may be on a button they do not have, and it cannot say why. So a
-// failed save says so in the page, as the Services helper's does in a window.
+// failed save says so in the page, as the Services helper's does in a window. (A page no script may touch keeps the «!» alone.)
 const say = (tab, text) => browser.scripting.executeScript({ target: { tabId: tab.id }, func: (t) => { setTimeout(() => alert(t), 0); }, args: [text] }).catch(() => {});
 
-const saving = new Set();   // tabs with a save under way: a second click on a slow one (a transcript) made a second file
+// Pages with a save under way: a second click on a slow one (a transcript) made a second file. The next page in the same
+// tab is another save, and one that never came back is forgotten after a minute.
+const saving = new Set();
 
-// `selection`: the selected text when there is some, with the page's title and address over it, else the page.
-async function snap(tab, selection) {
-  if (saving.has(tab.id)) return;
-  saving.add(tab.id);
+async function snap(tab) {
+  const page = `${tab.id} ${tab.url}`;
+  if (saving.has(page)) return;
+  saving.add(page);
+  setTimeout(() => saving.delete(page), 60000);
   try {
     await browser.scripting.executeScript({ target: { tabId: tab.id }, files: ["defuddle.js"] });
     const [r] = await browser.scripting.executeScript({ target: { tabId: tab.id }, files: ["extract.js"] });
-    const fn = selection ? "__saveAsMarkdownSelection" : "__saveAsMarkdownPage";
-    const [res] = await browser.scripting.executeScript({ target: { tabId: tab.id }, func: (f) => window[f](), args: [fn] });
+    const [res] = await browser.scripting.executeScript({ target: { tabId: tab.id }, func: () => window.__saveAsMarkdownPage() });
     const doc = await res.result;
     if (!doc || !doc.md) throw new Error((doc && doc.error) || "The page could not be read.");
     const reply = await browser.runtime.sendNativeMessage("com.geragaraza.SaveAsMarkdown", { title: doc.title, md: doc.md });
@@ -53,7 +55,7 @@ async function snap(tab, selection) {
     badge(tab.id, "!", "#c62828");
     say(tab, `The page was not saved.\n\n${e.message}`);
   } finally {
-    saving.delete(tab.id);
+    saving.delete(page);
   }
 }
 
@@ -71,5 +73,5 @@ function themeIcon() {
 themeIcon();
 if (globalThis.matchMedia) matchMedia("(prefers-color-scheme: dark)").addEventListener("change", themeIcon);
 
-browser.action.onClicked.addListener((tab) => snap(tab, true));   // one button, as one item: the selection when there is one
-browser.contextMenus.onClicked.addListener((info, tab) => snap(tab, false));
+browser.action.onClicked.addListener((tab) => snap(tab));
+browser.contextMenus.onClicked.addListener((info, tab) => snap(tab));
