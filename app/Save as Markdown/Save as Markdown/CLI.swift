@@ -195,7 +195,7 @@ private func setSaveTo(_ v: String) {
         Settings.saveTo = v
     case "none":
         Settings.saveTo = v
-        Settings.copy = "markdown"   // at least one result: the window kept this invariant in the store too
+        // Copy is not touched: effectiveCopy gives the Markdown while there is no file, and the choice is back with it.
     default:
         // In the sandbox the home and the current folder this process sees are its container's, so «~» is the real
         // home (Settings.home) and a relative path is taken against the shell's PWD (measured 2026-12-09: «Downloads»

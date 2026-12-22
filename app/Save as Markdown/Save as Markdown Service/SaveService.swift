@@ -103,7 +103,8 @@ final class SaveService: NSObject {
     /// The first line with letters or digits, as the person reads it: what they read first is what names the file.
     static func title(_ md: String) -> String {
         var found = ""
-        md.enumerateLines { line, stop in
+        md.enumerateLines { whole, stop in
+            let line = String(whole.prefix(2000))   // a name takes 200; the expressions below crawl over a line of megabytes
             // visibleText only takes characters away, so a line with no letter or digit cannot name the file: skipped
             // before its dozen regular expressions (a 25 M selection of blank lines kept the helper busy ~7.5 min, and
             // every other save waited behind it; monkey 2026-11-29).
@@ -162,6 +163,16 @@ enum MarkdownWriter {
             out.append("")
             table = nil
         }
+        var code: [String] = [], inCode = false
+        func flushCode() {
+            guard inCode else { return }
+            while code.last == "" { code.removeLast() }
+            let longest = code.joined(separator: "\n").components(separatedBy: CharacterSet(charactersIn: "`").inverted).map(\.count).max() ?? 0
+            let fence = String(repeating: "`", count: max(3, longest + 1))
+            if let last = out.last, !last.isEmpty { out.append("") }
+            out.append(contentsOf: [fence, code.joined(separator: "\n"), fence, ""])
+            code = []; inCode = false; lastWasHeading = false; lastWasList = false; lastSpacing = 0
+        }
         while pos < text.length {
             let para = text.paragraphRange(for: NSRange(location: pos, length: 0))
             pos = NSMaxRange(para)
@@ -173,14 +184,27 @@ enum MarkdownWriter {
             // Tables: every cell is its own paragraph carrying an NSTextTableBlock.
             if let cell = style?.textBlocks.last as? NSTextTableBlock {
                 let id = ObjectIdentifier(cell.table)
+                flushCode()
                 if table?.id != id { flushTable(); table = (id, [:]) }
                 let inline = inlineMarkdown(s, content, web: web).replacingOccurrences(of: "|", with: "\\|")
+                    .replacingOccurrences(of: "  \n", with: "<br>")   // a line break inside a cell cut the row in two
                 let prev = table!.rows[cell.startingRow]?[cell.startingColumn]
                 table!.rows[cell.startingRow, default: [:]][cell.startingColumn] = prev.map { $0 + "<br>" + inline } ?? inline
                 continue
             }
             if table != nil { flushTable(); lastWasHeading = false; lastWasList = false; lastSpacing = 0 }
-            if content.length == 0 { out.append(""); continue }
+            if content.length == 0 {
+                if inCode { code.append("") } else { out.append("") }
+                continue
+            }
+            // Lines set wholly in a monospaced font are code: one block, spaces kept, not a span per line, which Markdown
+            // runs together into one paragraph. One such line alone stays a span (a command quoted in a text).
+            if style?.textLists.isEmpty ?? true, monospaced(s, content), inCode || nextIsCode(s, text, pos) {
+                inCode = true
+                code.append(text.substring(with: content).replacingOccurrences(of: "\u{2028}", with: "\n"))
+                continue
+            }
+            flushCode()
             var line = inlineMarkdown(s, content, web: web)
             var lead = ""
             if let lists = style?.textLists, let list = lists.last {
@@ -195,7 +219,7 @@ enum MarkdownWriter {
                 }
                 lead = depth + (ordered ? "\(s.itemNumber(in: list, at: content.location)). " : "- ")
             } else if let level = headingLevel(s, content, body) {
-                line = plainText(s, content)
+                line = inlineMarkdown(s, content, web: web, plain: true).trimmingCharacters(in: .whitespaces)   // its links stay, its weight is the heading's
                 lead = String(repeating: "#", count: level) + " "
             }
             // A blank line where the source keeps paragraphs apart (HTML <p>, RTF space after) and around headings,
@@ -208,11 +232,32 @@ enum MarkdownWriter {
             out.append(lead + line)
             lastWasHeading = isHeading; lastWasList = isList; lastSpacing = style?.paragraphSpacing ?? 0
         }
-        flushTable()
+        flushTable(); flushCode()
         // At most one blank line in a row; none at the ends.
-        var md = out.joined(separator: "\n")
-        while md.contains("\n\n\n") { md = md.replacingOccurrences(of: "\n\n\n", with: "\n\n") }
+        // A code block is one item of `out`, so its own blank lines stay.
+        let md = out.enumerated().filter { $0.offset == 0 || !$0.element.isEmpty || !out[$0.offset - 1].isEmpty }.map(\.element).joined(separator: "\n")
         return md.trimmingCharacters(in: .newlines) + "\n"
+    }
+
+    static func monospaced(_ s: NSAttributedString, _ r: NSRange) -> Bool {
+        var all = true
+        s.enumerateAttribute(.font, in: r) { v, _, stop in
+            if !((v as? NSFont)?.fontDescriptor.symbolicTraits.contains(.monoSpace) ?? false) { all = false; stop.pointee = true }
+        }
+        return all
+    }
+
+    /// The next line that is not empty is code as well.
+    static func nextIsCode(_ s: NSAttributedString, _ text: NSString, _ from: Int) -> Bool {
+        var pos = from
+        while pos < text.length {
+            let p = text.paragraphRange(for: NSRange(location: pos, length: 0))
+            pos = NSMaxRange(p)
+            guard !text.substring(with: p).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let style = s.attribute(.paragraphStyle, at: p.location, effectiveRange: nil) as? NSParagraphStyle
+            return (style?.textLists.isEmpty ?? true) && !(style?.textBlocks.last is NSTextTableBlock) && monospaced(s, p)
+        }
+        return false
     }
 
     /// The size most of the characters are set in: the body text, against which headings are measured.
@@ -237,13 +282,9 @@ enum MarkdownWriter {
         return nil
     }
 
-    static func plainText(_ s: NSAttributedString, _ r: NSRange) -> String {
-        (s.string as NSString).substring(with: r).trimmingCharacters(in: .whitespaces)
-    }
-
     /// Runs of one style become one span (neighbouring runs of the same style are joined first, so a word split into
     /// two runs by the source app does not read «**a****b**»); the marks go outside the span's spaces, as CommonMark needs.
-    static func inlineMarkdown(_ s: NSAttributedString, _ r: NSRange, web: Bool) -> String {
+    static func inlineMarkdown(_ s: NSAttributedString, _ r: NSRange, web: Bool, plain: Bool = false) -> String {
         let text = s.string as NSString
         var runs: [(open: String, close: String, link: String, text: String)] = []
         s.enumerateAttributes(in: r) { a, run, _ in
@@ -252,7 +293,7 @@ enum MarkdownWriter {
             guard !t.isEmpty else { return }
             let traits = (a[.font] as? NSFont)?.fontDescriptor.symbolicTraits ?? []
             var open = "", close = ""
-            if traits.contains(.monoSpace) { open = "`"; close = "`" } else {
+            if plain {} else if traits.contains(.monoSpace) { open = "`"; close = "`" } else {
                 if traits.contains(.bold) { open += "**"; close = "**" + close }
                 if traits.contains(.italic) || (a[.obliqueness] as? CGFloat ?? 0) > 0 { open += "*"; close = "*" + close }
                 if (a[.strikethroughStyle] as? Int ?? 0) != 0 { open += "~~"; close = "~~" + close }
@@ -498,7 +539,8 @@ enum HTMLScrub {
             while h < it.count, hex.count < 6, it[h].properties.isASCIIHexDigit { hex.unicodeScalars.append(it[h]); h += 1 }
             if !hex.isEmpty {
                 out.append(UInt32(hex, radix: 16).flatMap(Unicode.Scalar.init) ?? "\u{FFFD}")
-                if h < it.count, it[h] == " " || it[h] == "\n" || it[h] == "\t" { h += 1 }
+                if h + 1 < it.count, it[h] == "\r", it[h + 1] == "\n" { h += 1 }   // one line end
+                if h < it.count, [" ", "\n", "\t", "\r", "\u{0C}"].contains(it[h]) { h += 1 }
                 k = h
             } else if it[k + 1] == "\n" { k += 2 } else { out.append(it[k + 1]); k += 2 }
         }

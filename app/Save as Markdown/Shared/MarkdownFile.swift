@@ -130,12 +130,16 @@ enum MarkdownFile {
         // Created exclusively (O_EXCL), not checked and then written: two saves in one second with one title (the
         // extension and the helper, or the extension's requests on parallel threads) both found the name free and the
         // second overwrote the first (monkey 2026-11-29: 200 saves at once left 45 files). Not atomic any more: a
-        // reader may see the file while it is written, and a full disk leaves it partial.
+        // reader may see the file while it is written; what a full disk cut short is removed.
         let data = Data(md.utf8)
         var path = base + ".md", n = 2
         while true {
             do { try data.write(to: URL(fileURLWithPath: path), options: .withoutOverwriting); return path }
             catch let e as CocoaError where e.code == .fileWriteFileExists { path = "\(base) (\(n)).md"; n += 1 }
+            catch let e as CocoaError where e.code == .fileWriteOutOfSpace {
+                try? FileManager.default.removeItem(atPath: path)   // ours: created above, under a name that was free
+                throw e
+            }
         }
     }
 

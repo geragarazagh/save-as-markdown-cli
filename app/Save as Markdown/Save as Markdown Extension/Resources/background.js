@@ -3,7 +3,7 @@
 // data), and the app's native handler delivers it as the app's window set: «YYYY-MM-DD HH-MM-SS Title.md» in the chosen folder
 // and/or the Markdown or the file's path on the clipboard.
 // A save shows nothing (his word 2026-11-29: «не надо этих уведомлений»): the file (or the clipboard) is the answer.
-// Only a failure marks the button with «!», since a silent failure would look like a save.
+// Only a failure marks the button with «!» and says why in the page, since a silent failure would look like a save.
 // One item, «Save as Markdown», the same name as the Services item everywhere else; never two in one menu (his word
 // 2026-11-29: «если будет две кнопки… лучше пускай вообще нигде не будет»). The Services item shows in Safari's menu
 // whenever text is selected (seen in his recording 07:31) and nothing can hide it there, so this item takes only the
@@ -29,19 +29,31 @@ async function badge(tabId, text, color) {
   } catch (e) {}
 }
 
-async function snap(tab, selectionOnly) {
+// The person right-clicked and looks at the page: the «!» may be on a button they do not have, and it cannot say why. So a
+// failed save says so in the page, as the Services helper's does in a window.
+const say = (tab, text) => browser.scripting.executeScript({ target: { tabId: tab.id }, func: (t) => { setTimeout(() => alert(t), 0); }, args: [text] }).catch(() => {});
+
+const saving = new Set();   // tabs with a save under way: a second click on a slow one (a transcript) made a second file
+
+// `selection`: the selected text when there is some, with the page's title and address over it, else the page.
+async function snap(tab, selection) {
+  if (saving.has(tab.id)) return;
+  saving.add(tab.id);
   try {
     await browser.scripting.executeScript({ target: { tabId: tab.id }, files: ["defuddle.js"] });
     const [r] = await browser.scripting.executeScript({ target: { tabId: tab.id }, files: ["extract.js"] });
-    const fn = selectionOnly ? "__saveAsMarkdownSelection" : "__saveAsMarkdownPage";
+    const fn = selection ? "__saveAsMarkdownSelection" : "__saveAsMarkdownPage";
     const [res] = await browser.scripting.executeScript({ target: { tabId: tab.id }, func: (f) => window[f](), args: [fn] });
     const doc = await res.result;
-    if (!doc || !doc.md) throw new Error("empty");
+    if (!doc || !doc.md) throw new Error((doc && doc.error) || "The page could not be read.");
     const reply = await browser.runtime.sendNativeMessage("com.geragaraza.SaveAsMarkdown", { title: doc.title, md: doc.md });
-    if (!reply || !reply.ok) throw new Error((reply && reply.error) || "no reply");
+    if (!reply || !reply.ok) throw new Error((reply && reply.error) || "Save as Markdown did not answer.");
   } catch (e) {
     console.error("Save as Markdown:", e);
     badge(tab.id, "!", "#c62828");
+    say(tab, `The page was not saved.\n\n${e.message}`);
+  } finally {
+    saving.delete(tab.id);
   }
 }
 
@@ -59,5 +71,5 @@ function themeIcon() {
 themeIcon();
 if (globalThis.matchMedia) matchMedia("(prefers-color-scheme: dark)").addEventListener("change", themeIcon);
 
-browser.action.onClicked.addListener((tab) => snap(tab, false));
+browser.action.onClicked.addListener((tab) => snap(tab, true));   // one button, as one item: the selection when there is one
 browser.contextMenus.onClicked.addListener((info, tab) => snap(tab, false));
