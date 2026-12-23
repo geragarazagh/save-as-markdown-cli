@@ -88,17 +88,39 @@ enum MarkdownFile {
     /// quiet save somewhere else: a file in a place the person did not choose is a file they do not find.
     @discardableResult
     static func deliver(title: String, md: String) throws -> String? {
-        guard !md.isEmpty else { throw Failure(message: "Nothing to save.") }
-        var path: String? = nil
-        if let dir = Settings.folder(Settings.saveTo) { path = try save(title: title, md: md, in: dir) }
+        let done = deliver([(title, md)])
+        if let error = done.errors.first { throw error }
+        return done.paths.first
+    }
+
+    /// Several texts of one action (files picked together in Finder): each its own file, then one copy that holds them
+    /// all, since of copies made one after another only the last would be left on the clipboard. Markdown is joined with
+    /// a rule between the texts, paths stand one to a line, files are copied together as Finder copies them. A text
+    /// that was not saved is an error here and is not copied.
+    static func deliver(_ docs: [(title: String, md: String)]) -> (paths: [String], errors: [Error]) {
+        var paths: [String] = [], texts: [String] = [], errors: [Error] = []
+        let dir = Settings.folder(Settings.saveTo)
+        for doc in docs {
+            do {
+                guard !doc.md.isEmpty else { throw Failure(message: "Nothing to save.") }
+                if let dir { paths.append(try save(title: doc.title, md: doc.md, in: dir)) }
+                texts.append(doc.md)
+            } catch { errors.append(error) }
+        }
+        guard !texts.isEmpty else { return (paths, errors) }
         switch Settings.effectiveCopy {
-        case "markdown": put(md)
-        case "path": if let path { put(path) }
-        case "file": if let path { putFile(path) }
+        case "markdown": put(joined(texts))
+        case "path": put(paths.joined(separator: "\n"))
+        case "file": putFiles(paths)
         default: break
         }
         Settings.startAppForUpdates()
-        return path
+        return (paths, errors)
+    }
+
+    static func joined(_ texts: [String]) -> String {
+        guard texts.count > 1 else { return texts.first ?? "" }
+        return texts.map { $0.trimmingCharacters(in: .newlines) }.joined(separator: "\n\n---\n\n") + "\n"
     }
 
     /// A plain string, the one form every app pastes.
@@ -112,10 +134,10 @@ enum MarkdownFile {
     /// app or a mail window attaches it instead of pouring the whole page in as text. No plain-text twin of the path:
     /// apps that take text before files (Telegram, Notes, a terminal) would then paste the path, and the path is what
     /// «path» is for. Added 2026-12-09 (Opus 5.5) for the owner's chat app, which takes a pasted file as one chip.
-    static func putFile(_ path: String) {
+    static func putFiles(_ paths: [String]) {
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.writeObjects([URL(fileURLWithPath: path) as NSURL])
+        pb.writeObjects(paths.map { URL(fileURLWithPath: $0) as NSURL })
     }
 
     static func save(title: String, md: String, in dir: String) throws -> String {

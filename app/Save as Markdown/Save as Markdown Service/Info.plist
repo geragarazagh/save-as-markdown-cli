@@ -18,7 +18,9 @@
 	<string>13.0</string>
 	<key>LSBackgroundOnly</key>
 	<true/>
-	<!-- «Save as Markdown» for selected text in any app that offers it to Services (SaveService.swift).
+	<!-- «Save as Markdown» for selected text in any app that offers it to Services (SaveService.swift), and for
+	     documents picked in Finder (NSSendFileTypes; the importers are DocumentFile.types, the same list). One entry for
+	     both: one item, one tick in Keyboard Shortcuts.
 	     Send types in the order they are preferred: RTF (native text views), HTML (WebKit), plain text (everything).
 	     NSRequiredContext, even empty, lets the item count as switched on when the app is installed.
 	     NSTimeout 10 min: only the copy of the selection happens while the other app waits, but 22 million characters
@@ -37,6 +39,15 @@
 				<string>public.rtf</string>
 				<string>public.html</string>
 				<string>public.utf8-plain-text</string>
+			</array>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>org.openxmlformats.wordprocessingml.document</string>
+				<string>com.microsoft.word.doc</string>
+				<string>org.oasis-open.opendocument.text</string>
+				<string>com.apple.rtfd</string>
+				<string>public.rtf</string>
+				<string>public.html</string>
 			</array>
 			<key>NSRequiredContext</key>
 			<dict/>
