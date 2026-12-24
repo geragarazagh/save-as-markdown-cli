@@ -281,9 +281,13 @@ enum SourceStyles {
             // The importer writes an item's mark into its text («\t•\tScope»).
             if let l = (s.attribute(.paragraphStyle, at: p.location, effectiveRange: nil) as? NSParagraphStyle)?.textLists, !l.isEmpty,
                let m = t.range(of: #"^\t[^\t]*\t"#, options: .regularExpression) { mark = String(t[m]); t.removeSubrange(m) }
-            t = plain(t)
+            t = plain(t.replacingOccurrences(of: "\u{2011}", with: ""))   // an importer that keeps it (27.3 does not) must meet the same words
             if !t.isEmpty { made.append((p, t, mark)) }
         }
+        let whole = plain(s.string)
+        // What a tracked change moved away is taken out only when it stands in the text twice: the importer brings both places
+        // (27.3), and one that brought only the new one would lose it.
+        func twice(_ t: String) -> Bool { !t.isEmpty && whole.components(separatedBy: t).count > 2 }
         var from = 0, edits: [(range: NSRange, with: String)] = []
         for p in Paragraphs.all(body, styles, numbers) {
             // A line the importer left out (a text box's, a note's) must not carry the walk to its like far below; a heading is worth a longer look.
@@ -291,13 +295,21 @@ enum SourceStyles {
             guard from < end, let n = (from..<end).first(where: { made[$0].text == p.text || p.holdsBox && made[$0].text.hasPrefix(p.text) }) else { continue }
             from = n + 1
             let r = made[n].range
-            // Moved away by a tracked change: it stands where it was moved to, and the importer brings both.
-            if p.moved { edits.append((r, "")); continue }
-            // What the importer drops out of the middle of the text: «555-0199» with Word's no-break hyphen came as «5550199».
-            for (after, sign) in p.lost {
-                var left = after, i = r.location + (made[n].mark as NSString).length
+            if p.moved { if twice(p.text) { edits.append((r, "")) }; continue }
+            /// Behind so many characters that are no spaces, and so many spaces after them.
+            func place(_ characters: Int, _ spaces: Int) -> Int? {
+                var left = characters, more = spaces, i = r.location + (made[n].mark as NSString).length
                 while left > 0, i < NSMaxRange(r) { if !Self.isSpace(text.character(at: i)) { left -= 1 }; i += 1 }
-                if left == 0 { edits.append((NSRange(location: i, length: 0), sign)) }
+                while more > 0, i < NSMaxRange(r), Self.isSpace(text.character(at: i)), text.character(at: i) != 10 { more -= 1; i += 1 }
+                return left == 0 ? i : nil
+            }
+            for g in p.gone where twice(g.text) { if let a = place(g.from, 9), var b = place(g.to, 0), a < b {
+                if b < NSMaxRange(r), text.character(at: b) == 32, a > r.location, Self.isSpace(text.character(at: a - 1)) { b += 1 }   // one space stays of the two
+                edits.append((NSRange(location: a, length: b - a), ""))
+            } }
+            // What the importer drops out of the middle of the text: «555-0199» with Word's no-break hyphen came as «5550199».
+            if !text.substring(with: r).contains("\u{2011}") {
+                for l in p.lost { if let i = place(l.after, l.spaces) { edits.append((NSRange(location: i, length: 0), l.sign)) } }
             }
             if let number = p.number {
                 if let o = number.ordinal { s.addAttribute(ordinal, value: o, range: r) }
@@ -310,7 +322,12 @@ enum SourceStyles {
                 s.addAttribute(.paragraphStyle, value: style, range: r)
             }
         }
-        for e in edits.enumerated().sorted(by: { ($0.element.range.location, $0.offset) > ($1.element.range.location, $1.offset) }).map(\.element) { s.replaceCharacters(in: e.range, with: e.with) }
+        for e in edits.enumerated().sorted(by: { ($0.element.range.location, $0.offset) > ($1.element.range.location, $1.offset) }).map(\.element) {
+            if e.with.isEmpty { s.deleteCharacters(in: e.range); continue }
+            // As the character it stands before: at a paragraph's start a bare string takes the look of the paragraph above, a table's cell too.
+            let at = e.range.location, like = at < s.length && !Self.isSpace((s.string as NSString).character(at: at)) ? at : max(at - 1, 0)
+            s.insert(NSAttributedString(string: e.with, attributes: s.attributes(at: like, effectiveRange: nil)), at: at)
+        }
     }
 
     /// As `plain` counts it, in the importer's UTF-16.
@@ -434,11 +451,11 @@ enum SourceStyles {
         }
     }
 
-    private struct Paragraph { var isWord = false, text = "", level: Int?, number: (label: String, ordinal: Int?, depth: Int)?, holdsBox = false, cut = false, stays = false, lost: [(after: Int, sign: String)] = []; var moved: Bool { cut && !stays }; var style = "", list: Int?, depth: Int? }
+    private struct Paragraph { var isWord = false, text = "", level: Int?, number: (label: String, ordinal: Int?, depth: Int)?, holdsBox = false, cut = false, stays = false, lost: [(after: Int, spaces: Int, sign: String)] = [], gone: [(from: Int, to: Int, text: String)] = []; var moved: Bool { cut && !stays }; var style = "", list: Int?, depth: Int? }
 
     private final class Paragraphs: NSObject, XMLParserDelegate {
         private var out: [Paragraph] = [], open: [Paragraph] = []   // a text box's paragraphs stand inside the one it hangs on
-        private var inText = false, before = 0, aside = 0, moving = 0, titles: Set<String> = ["Title"]
+        private var inText = false, before = 0, aside = 0, moving = 0, deleting = 0, movedAt = 0, titles: Set<String> = ["Title"]
         private let styles: Styles, numbers: Numbers
         private init(_ s: Styles, _ n: Numbers) { styles = s; numbers = n }
         static func all(_ xml: Data, _ styles: Styles, _ numbers: Numbers) -> [Paragraph] {
@@ -470,8 +487,10 @@ enum SourceStyles {
             case "w:numId": open[n].list = v.flatMap(Int.init)
             case "w:ilvl": open[n].depth = v.flatMap(Int.init)
             case "w:delText": open[n].cut = true
-            case "w:moveFrom": open[n].cut = true; moving += 1
+            case "w:moveFrom": open[n].cut = true; moving += 1; movedAt = open[n].text.endIndex.utf16Offset(in: open[n].text)
+            case "w:del": deleting += 1
             // Signs the importer drops (27.3); its text has nothing in their place.
+            case "w:sym": if let c = a["w:char"].flatMap({ Int($0, radix: 16) }), let sign = Self.signs[(a["w:font"] ?? "").lowercased()]?[c & 0xFF] { lose(sign) }
             case "w:noBreakHyphen": lose("-")
             case "w:cr": lose("\u{2028}")
             case "w:ptab": lose("\t")
@@ -485,15 +504,27 @@ enum SourceStyles {
             if moving == 0 { open[open.count - 1].stays = true }
         }
         private func lose(_ sign: String) {
-            let n = open.count - 1
-            open[n].lost.append((open[n].text.filter { !$0.isWhitespace }.utf16.count, sign))
+            guard deleting == 0, moving == 0 else { return }
+            let n = open.count - 1, t = open[n].text
+            open[n].lost.append((Self.count(t), t.reversed().prefix(while: \.isWhitespace).count, sign))
+        }
+        private static func count(_ t: String) -> Int { t.filter { !$0.isWhitespace }.utf16.count }
+        /// Insert > Symbol in Word: a number in a font of signs. The ones met in contracts, sums and forms.
+        private static let signs: [String: [Int: String]] = [
+            "symbol": [0xA3: "≤", 0xB3: "≥", 0xB1: "±", 0xB4: "×", 0xB8: "÷", 0xB9: "≠", 0xBB: "≈", 0xB0: "°", 0xD6: "√", 0xE5: "∑", 0xA5: "∞", 0xAE: "→", 0x61: "α", 0x62: "β", 0x67: "γ", 0x64: "δ", 0x44: "Δ", 0x6C: "λ", 0x6D: "μ", 0x70: "π", 0x73: "σ", 0x57: "Ω", 0x2D: "−"],
+            "wingdings": [0x6F: "☐", 0xA8: "☐", 0x71: "☐", 0xFD: "☒", 0xFE: "☑", 0xFB: "✗", 0xFC: "✓", 0xE0: "→", 0xDF: "←"]]
+        private func movedAway() {
+            guard moving == 1, let p = open.last else { return }
+            let i = String.Index(utf16Offset: min(movedAt, p.text.utf16.count), in: p.text), t = String(p.text[i...])
+            if !SourceStyles.plain(t).isEmpty { open[open.count - 1].gone.append((Self.count(String(p.text[..<i])), Self.count(p.text), SourceStyles.plain(t))) }
         }
         func parser(_ p: XMLParser, didEndElement e: String, namespaceURI: String?, qualifiedName: String?) {
             if Self.besides.contains(e) { aside -= 1; return }
             guard aside == 0 else { return }
             switch e {
             case "w:pPrChange": before -= 1
-            case "w:moveFrom": moving = max(moving - 1, 0)
+            case "w:moveFrom": movedAway(); moving = max(moving - 1, 0)
+            case "w:del": deleting = max(deleting - 1, 0)
             case "w:t": inText = false
             case "w:p", "text:p", "text:h":
                 guard var p = open.popLast() else { return }
@@ -621,13 +652,13 @@ enum MarkdownWriter {
             // A document's numbered heading comes as an item of a list: its style is the source's own word. In a web page the item holds the heading.
             if !web, let level = headingLevel(s, content, body), (style?.headerLevel ?? 0) > 0, isItem {
                 let whole = inlineMarkdown(s, content, web: web, plain: true)
-                line = withoutMark(whole).trimmingCharacters(in: .whitespaces)
-                // An OpenDocument heading's number is the one the importer wrote.
-                let mark = whole.range(of: #"^\s*[0-9]+(\.[0-9]+)*[.)]?(?=\s*\t)"#, options: .regularExpression).map { whole[$0].trimmingCharacters(in: .whitespaces) }
+                // Without the file's own word (rich text) the number is the one in the text («\t1.1\tScope», «\tIV.\tScope»); a dot is none.
+                let written = whole.range(of: #"^\t[^\t]*\t"#, options: .regularExpression)
+                let mark = written.map { whole[$0].trimmingCharacters(in: .whitespaces) }.flatMap { m in m.contains { $0.isLetter || $0.isNumber } ? m : nil }
+                line = (written.map { String(whole[$0.upperBound...]) } ?? withoutMark(whole)).trimmingCharacters(in: .whitespaces)
                 lead = String(repeating: "#", count: min(level, 6)) + " " + ((source(SourceStyles.label) as? String ?? mark).map { $0 + " " } ?? "")
             } else if isItem || source(SourceStyles.depth) != nil && headingLevel(s, content, body) == nil {
                 let lists = style?.textLists ?? [], level = isItem ? lists.count - 1 : source(SourceStyles.depth) as? Int ?? 0
-
                 // From the level the list begins at: under a heading that is itself the first level («1. Scope», then «1.1»), an
                 // item indented by its own level reads as code.
                 shallowest = lastWasList ? min(shallowest, level) : level
@@ -743,9 +774,9 @@ enum MarkdownWriter {
         for run in runs {
             let t = run.text
             // A line break at a span's end stands outside its marks too: «**» before one is two asterisks, not bold.
-            let core = t.trimmingCharacters(in: .whitespacesAndNewlines)
-            if core.isEmpty { out += t; continue }
-            let edge = t.range(of: core)!, leading = String(t[..<edge.lowerBound]), trailing = String(t[edge.upperBound...])
+            let u = t.unicodeScalars, blank = CharacterSet.whitespacesAndNewlines
+            guard let first = u.firstIndex(where: { !blank.contains($0) }), let last = u.lastIndex(where: { !blank.contains($0) }) else { out += t; continue }
+            let core = String(u[first...last]), leading = String(u[..<first]), trailing = String(u[u.index(after: last)...])
             var span = run.open + core + run.close
             if !run.link.isEmpty {
                 // The address with the characters that would end it early or break it encoded; the text with its

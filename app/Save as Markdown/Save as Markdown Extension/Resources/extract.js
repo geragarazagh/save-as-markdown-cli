@@ -35,9 +35,10 @@
     const p = (n) => String(n).padStart(2, "0");
     if (/^[12]\d{3}(-(0[1-9]|1[0-2]))?$/.test(s)) return s <= new Date().toISOString().slice(0, s.length) ? s : "";
     let m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?!\d)/);
-    // With dots the day stands first everywhere («01.12.2026»); with strokes only a number past 12 tells which one it is.
+    // With dots the day stands first («01.12.2026»); with strokes only a number past 12 tells which one it is.
     const two = s.match(/^(\d{1,2})([./-])(\d{1,2})\2(\d{4})\b/);
-    if (two && (two[2] === "." || +two[1] > 12)) m = [0, two[4], p(+two[3]), p(+two[1])];
+    const dots = two && two[2] === "." && !/^en/i.test(document.documentElement.lang);   // an English page may mean either
+    if (two && +two[3] <= 12 && (dots || +two[1] > 12)) m = [0, two[4], p(+two[3]), p(+two[1])];
     else if (two && +two[3] <= 12 && +two[1] !== +two[3]) return "";
     if (!m) {
       const d = /\b\d{4}\b/.test(s) ? new Date(s) : new Date(NaN);
@@ -52,12 +53,13 @@
   // <time> it meets, which on a list is some entry's and on MDN the last change (seen 2026-12-23): no date rather than that.
   // The one text the page's schema.org data is about: its article, or the page itself. Null when it lists several articles
   // (a blog's front page), whose dates and authors are its entries', and never a comment's, a review's or a video's.
-  function nodesOf(schema) {
+  function nodesOf(schema, lists = []) {
     const nodes = [];
     const walk = (o, depth) => {
       if (!o || typeof o !== "object" || depth > 4) return;
       if (Array.isArray(o)) return o.forEach((v) => walk(v, depth + 1));
       nodes.push(o); walk(o["@graph"], depth + 1); walk(o.mainEntity, depth + 1);
+      lists.forEach((k) => walk(o[k], depth + 1));
     };
     walk(schema, 0);
     return nodes;
@@ -66,7 +68,7 @@
   // one beside it): then the page's own title.
   function titleOf(r) {
     const title = clean(r.title), own = clean((document.querySelector('meta[property="og:title"]') || {}).content) || clean(document.title);
-    const heads = nodesOf(r.schemaOrgData).map((o) => clean(typeof o.headline === "string" ? o.headline : "")).filter((h) => h && h !== title && title.includes(h));
+    const heads = nodesOf(r.schemaOrgData, ["blogPost", "hasPart", "itemListElement", "item"]).map((o) => clean(typeof o.headline === "string" ? o.headline : "")).filter((h) => h && h !== title && title.includes(h));
     return (new Set(heads).size > 1 && own) || title || own;
   }
   function subject(schema) {
@@ -78,10 +80,10 @@
     // An article that names others beside itself says which one this address is.
     // Whole paths, not parts of them: a blog's «/blog» stands in the address of every entry, «/post/1» in «/post/12».
     const path = (u) => { try { return decodeURI(new URL(u, location.href).pathname).replace(/\/+$/, ""); } catch (e) { return ""; } };
-    const names = (o) => [o.url, o["@id"]].concat(o.mainEntityOfPage || []).map((v) => (v && typeof v === "object" ? v["@id"] || v.url : v)).filter((v) => typeof v === "string" && v);
+    const names = (o) => [o.url, o["@id"]].concat(o.mainEntityOfPage || []).map((v) => (v && typeof v === "object" ? v["@id"] || v.url : v)).filter((v) => typeof v === "string" && v && v[0] !== "#");
     const mine = path(location.href), here = mine ? articles.filter((o) => names(o).some((u) => path(u) === mine)) : [];
-    if (here.length) return here[0];
     const called = (o) => clean(String(o.headline || o.name || o.url || ""));
+    if (here.length) return here.every((o) => called(o) === called(here[0])) ? here[0] : null;
     if (articles.length) return articles.every((o) => called(o) === called(articles[0])) ? articles[0] : null;
     return nodes.find((o) => is(o, /Page$/) && (o.datePublished || o.dateModified || o.author)) || null;
   }
@@ -102,16 +104,19 @@
     const by = clean(r.author).split(/\s+[|·•]\s+/)[0];   // «Jane Doe | 5 min read»
     // Not in a comment, a card or a menu; «comment» in the class of the whole page or article says nothing.
     // A comment is often an <article> itself: such a one is told by its own class, or by the list it stands in.
-    const comment = (p) => /(^|\s)(js-|c-)?comments?([\s_-](item|body|list|area|thread|section|wrapper|container)\b|\s|$)/i.test(`${p.getAttribute("class") || ""} ${p.id}`);
-    const inside = (p) => { for (; p && !/^(MAIN|BODY)$/.test(p.tagName); p = p.parentElement) if (comment(p)) return true; return false; };
+    // («comments-open» and the like say it of the article they stand on.)
+    const comment = (p) => `${p.getAttribute("class") || ""} ${p.id}`.split(/\s+/).some((c) => /(^|[_-])comments?([_-]|$)/i.test(c) && !/^(has|no|with|allow)[_-]|[_-](open|closed?|count|enabled|disabled|status|on|off)$/i.test(c));
+    const inside = (p) => { for (; p && !/^(MAIN|BODY)$/.test(p.tagName); p = p.parentElement) if (comment(p) || /^(ASIDE|NAV|FOOTER)$/.test(p.tagName)) return true; return false; };
     const beside = (e) => { for (let p = e; p && !/^(MAIN|BODY)$/.test(p.tagName); p = p.parentElement)
       if (p.tagName === "ARTICLE") return inside(p);
       else if (/^(ASIDE|NAV|FOOTER)$/.test(p.tagName) && !p.closest("article") || /comment/i.test(`${p.getAttribute("class")} ${p.id}`) || /^(comment|review)$/.test(p.getAttribute("itemprop") || "")) return true;
       return false; };
     // Defuddle cuts out a line marked as the byline even when it takes no name from it, and then nothing says whose the text is.
     if (!by) {
-      const lines = [...document.querySelectorAll(".byline")].filter((e) => !beside(e));
-      const name = lines.length === 1 ? clean(lines[0].innerText).replace(/^((written |posted )?by|von|par|por|автор:?)\s+/i, "") : "";
+      const lines = [...document.querySelectorAll(".byline")].filter((e) => !beside(e) && e.getClientRects().length);
+      // Only a line that says «By», or a link to the one who wrote it: «Share this article» stands there as well.
+      const text = lines.length === 1 ? clean(lines[0].innerText) : "", name = text.replace(/^((written |posted )?by|von|par|por|автор:?)\s+/i, "");
+      if (name === text && !(text && lines[0].querySelector('[rel~=author], [href*="/author"], [href*="/people/"], [href*="/profile"]'))) return "";
       return /^\p{Lu}[^\d|·•:/]{2,60}$/u.test(name) ? name : "";
     }
     // Some pages put a profile's address where the name belongs (article:author is often a Facebook link).
