@@ -243,10 +243,10 @@ enum DocumentFile {
             if cf != kCFStringEncodingInvalidId { encoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cf)) }
         }
         // One broken byte in a UTF-8 page is one «�», not the whole page read as Latin-1 («Ð¿Ñ€Ð¸Ð²ÐµÑ‚»). Told by what stands
-        // around it: in UTF-8 text the rest reads, in any other encoding nearly every letter past ASCII breaks.
+        // around it: in UTF-8 text the other letters past ASCII read, in any other encoding nearly every one breaks.
         let asUTF8 = String(decoding: data, as: UTF8.self)
         let past = asUTF8.unicodeScalars.filter { !$0.isASCII }.count, broken = asUTF8.unicodeScalars.filter { $0 == "\u{FFFD}" }.count
-        if encoding == .utf8 || broken * 4 < past { return Data(asUTF8.utf8) }
+        if encoding == .utf8 || past >= broken * 2 { return Data(asUTF8.utf8) }
         // A page that names one encoding and is written in another: read as Latin-1, where every byte is a character.
         let s = String(data: data, encoding: encoding) ?? String(data: data, encoding: .isoLatin1) ?? ""
         return Data(s.utf8)
@@ -255,10 +255,10 @@ enum DocumentFile {
 
 /// What a Word or OpenDocument file says of its paragraphs and macOS's importer drops (27.3: every heading of a Word file
 /// comes as plain body text or a list item, every numbered list as bullets): headings and numbers, read in the file itself
-/// and put on the paragraphs the importer made. Every paragraph is walked, not the headings alone: by its words alone
+/// and put on the paragraphs the importer made (numbers only from Word: OpenDocument's lists come through). Every paragraph is walked, not the headings alone: by its words alone
 /// «Summary» in a list of contents was taken for the heading further down, which then stayed text. Opus 5.6, 2026-12-24.
 enum SourceStyles {
-    /// The number a heading shows («2.1»), and an item's place in its list.
+    /// The number a paragraph shows («2.1», «(b)»), and its place in its list.
     static let label = NSAttributedString.Key("SaveAsMarkdown.label"), ordinal = NSAttributedString.Key("SaveAsMarkdown.ordinal")
 
     static func mark(_ s: NSMutableAttributedString, in file: Data) {
@@ -283,12 +283,15 @@ enum SourceStyles {
             guard from < end, let n = (from..<end).first(where: { made[$0].text == p.text || p.holdsBox && made[$0].text.hasPrefix(p.text) }) else { continue }
             from = n + 1
             let r = made[n].range
+            if let number = p.number {
+                s.addAttribute(ordinal, value: number.ordinal, range: r)
+                if !number.label.isEmpty { s.addAttribute(label, value: number.label, range: r) }
+            }
             if let level = p.level {
                 let style = (s.attribute(.paragraphStyle, at: r.location, effectiveRange: nil) as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
                 style.headerLevel = level
                 s.addAttribute(.paragraphStyle, value: style, range: r)
-                if let l = p.number?.label, !l.isEmpty { s.addAttribute(label, value: l, range: r) }
-            } else if let n = p.number { s.addAttribute(ordinal, value: n.ordinal, range: r) }
+            }
         }
     }
 
@@ -328,8 +331,9 @@ enum SourceStyles {
 
     /// Word's lists: how each level is numbered, and the count as the paragraphs go by.
     private final class Numbers: NSObject, XMLParserDelegate {
-        private struct Level { var start = 1, format = "decimal", text = "", style = "" }
+        private struct Level { var start = 1, format = "decimal", text = "", style = "", legal = false }
         private var levels: [String: [Int: Level]] = [:], kind: [Int: String] = [:], restart: [Int: [Int: Int]] = [:]
+        private var own: [Int: [Int: Level]] = [:], named: [String: String] = [:], follows: [String: String] = [:]
         private var abstract = "", num: Int?, at = 0
         private var count: [String: [Int: Int]] = [:], begun: Set<Int> = []
         init(_ xml: Data?) {
@@ -343,20 +347,30 @@ enum SourceStyles {
             case "w:abstractNum": abstract = a["w:abstractNumId"] ?? ""; num = nil
             case "w:num": num = a["w:numId"].flatMap(Int.init)
             case "w:abstractNumId": if let num { kind[num] = v }
-            case "w:lvl", "w:lvlOverride": at = a["w:ilvl"].flatMap(Int.init) ?? 0; if num == nil { levels[abstract, default: [:]][at] = Level() }
+            case "w:lvlOverride": at = a["w:ilvl"].flatMap(Int.init) ?? 0
+            case "w:lvl":
+                at = a["w:ilvl"].flatMap(Int.init) ?? 0
+                if let num { own[num, default: [:]][at] = Level() } else { levels[abstract, default: [:]][at] = Level() }
             case "w:startOverride": if let num { restart[num, default: [:]][at] = Int(v) }
-            case "w:start" where num == nil: levels[abstract]?[at]?.start = Int(v) ?? 1
-            case "w:numFmt" where num == nil: levels[abstract]?[at]?.format = v
-            case "w:lvlText" where num == nil: levels[abstract]?[at]?.text = v
-            case "w:pStyle" where num == nil: levels[abstract]?[at]?.style = v
+            case "w:start": change { $0.start = Int(v) ?? 1 }
+            case "w:numFmt": change { $0.format = v }
+            case "w:lvlText": change { $0.text = v }
+            case "w:pStyle": change { $0.style = v }
+            case "w:isLgl": change { $0.legal = !["0", "false"].contains(v) }
+            case "w:styleLink": named[v] = abstract       // a list made as a style, and the lists that only point to it
+            case "w:numStyleLink": follows[abstract] = v
             default: break
             }
         }
+        private func change(_ f: (inout Level) -> Void) {
+            if let num { if var l = own[num]?[at] { f(&l); own[num]![at] = l } } else if var l = levels[abstract]?[at] { f(&l); levels[abstract]![at] = l }
+        }
         /// The next number of a list; nil for a bullet, or a list this file doesn't describe.
         func next(_ list: Int, _ depth: Int?, style: String) -> (label: String, ordinal: Int)? {
-            guard list > 0, let k = kind[list], let all = levels[k] else { return nil }
+            guard list > 0, let k = kind[list].map({ k in follows[k].flatMap { named[$0] } ?? k }), let made = levels[k] else { return nil }
+            let all = made.merging(own[list] ?? [:]) { $1 }
             let d = depth ?? all.first { !style.isEmpty && $0.value.style == style }?.key ?? 0
-            guard let l = all[d] else { return nil }
+            guard (0...8).contains(d), let l = all[d] else { return nil }   // Word has nine levels; a file may say anything
             var c = count[k] ?? [:]
             if begun.insert(list).inserted { for (i, n) in restart[list] ?? [:] { c[i] = n - 1 } }
             c[d] = (c[d] ?? l.start - 1) + 1
@@ -364,7 +378,7 @@ enum SourceStyles {
             count[k] = c
             guard l.format != "bullet", l.format != "none" else { return nil }
             var t = l.text
-            for i in 0...d where t.contains("%\(i + 1)") { t = t.replacingOccurrences(of: "%\(i + 1)", with: Self.written(c[i] ?? all[i]?.start ?? 1, all[i]?.format ?? "decimal")) }
+            for i in 0...d where t.contains("%\(i + 1)") { t = t.replacingOccurrences(of: "%\(i + 1)", with: Self.written(c[i] ?? all[i]?.start ?? 1, l.legal ? "decimal" : all[i]?.format ?? "decimal")) }
             return (t.trimmingCharacters(in: .whitespaces), c[d]!)
         }
         private static func written(_ n: Int, _ format: String) -> String {
@@ -380,12 +394,16 @@ enum SourceStyles {
                     while left >= v { c += r; left -= v }
                 }
                 return format == "upperRoman" ? c.uppercased() : c
+            case "russianLower", "russianUpper":
+                let all = Array("абвгдежзиклмнопрстуфхцчшщэюя"), c = String(repeating: String(all[(n - 1) % all.count]), count: (n - 1) / all.count + 1)
+                return format == "russianUpper" ? c.uppercased() : c
+            case "decimalZero": return n < 10 ? "0\(n)" : String(n)
             default: return String(n)
             }
         }
     }
 
-    private struct Paragraph { var isWord = false, text = "", level: Int?, number: (label: String, ordinal: Int)?, holdsBox = false; var style = "", list: Int?, depth: Int? }
+    private struct Paragraph { var isWord = false, text = "", level: Int?, number: (label: String, ordinal: Int)?, holdsBox = false, cut = false; var style = "", list: Int?, depth: Int? }
 
     private final class Paragraphs: NSObject, XMLParserDelegate {
         private var out: [Paragraph] = [], open: [Paragraph] = []   // a text box's paragraphs stand inside the one it hangs on
@@ -397,10 +415,11 @@ enum SourceStyles {
             p.delegate = d; p.parse()
             return d.out
         }
+        private static let besides: Set<String> = ["text:note-body", "office:annotation", "mc:Fallback"]
         private func begin(_ p: Paragraph) { if !open.isEmpty { open[open.count - 1].holdsBox = true }; open.append(p) }
         func parser(_ p: XMLParser, didStartElement e: String, namespaceURI: String?, qualifiedName: String?, attributes a: [String: String]) {
-            // Beside the text: an OpenDocument note or comment.
-            if e == "text:note-body" || e == "office:annotation" { aside += 1 }
+            // Beside the text: an OpenDocument note or comment, and Word's second copy of a text box, for old programs.
+            if Self.besides.contains(e) { aside += 1 }
             guard aside == 0 else { return }
             // How the paragraph was before a tracked change stands inside how it is now, in the same words.
             if e == "w:pPrChange" { before += 1 }
@@ -419,6 +438,7 @@ enum SourceStyles {
             case "w:outlineLvl": if let l = v.flatMap(Int.init) { open[n].level = l < 9 ? min(l + 1, 6) : nil }
             case "w:numId": open[n].list = v.flatMap(Int.init)
             case "w:ilvl": open[n].depth = v.flatMap(Int.init)
+            case "w:delText", "w:moveFrom": open[n].cut = true
             case "w:tab", "w:br", "text:tab", "text:line-break", "text:s": open[n].text += " "
             default: break
             }
@@ -428,7 +448,7 @@ enum SourceStyles {
             open[open.count - 1].text += s
         }
         func parser(_ p: XMLParser, didEndElement e: String, namespaceURI: String?, qualifiedName: String?) {
-            if e == "text:note-body" || e == "office:annotation" { aside -= 1; return }
+            if Self.besides.contains(e) { aside -= 1; return }
             guard aside == 0 else { return }
             switch e {
             case "w:pPrChange": before -= 1
@@ -436,8 +456,9 @@ enum SourceStyles {
             case "w:p", "text:p", "text:h":
                 guard var p = open.popLast() else { return }
                 let own = p.style.isEmpty ? nil : styles.numbering(p.style)
-                if let list = p.list ?? own?.list { p.number = numbers.next(list, p.depth ?? own?.depth, style: own?.style ?? p.style) }
                 p.text = SourceStyles.plain(p.text)
+                // A paragraph struck out as a whole by a tracked change takes no number.
+                if let list = p.list ?? own?.list, !(p.text.isEmpty && p.cut) { p.number = numbers.next(list, p.depth ?? own?.depth, style: own?.style ?? p.style) }
                 if !p.text.isEmpty { out.append(p) }
             default: break
             }
@@ -490,6 +511,7 @@ enum MarkdownWriter {
         var table: (id: ObjectIdentifier, rows: [Int: [Int: String]])? = nil
         var pos = 0
         var lastWasHeading = false, lastWasList = false, lastSpacing: CGFloat = 0
+        var shallowest = 0   // of the list being written
         func flushTable() {
             guard let t = table else { return }
             if let last = out.last, !last.isEmpty { out.append("") }
@@ -507,6 +529,11 @@ enum MarkdownWriter {
             out.append(contentsOf: [fence, code.joined(separator: "\n"), fence, ""])
             code = []; inCode = false; lastWasHeading = false; lastWasList = false; lastSpacing = 0
         }
+        // The list mark the importer wrote into the text itself («\t•\t», «\t1.\t»).
+        func withoutMark(_ line: String) -> String {
+            guard let m = line.range(of: #"^\s*([0-9]+|[a-zA-Z]{1,4})?[.)]?\s*[•◦▪‣⁃∙·\-–—*]?\s*\t"#, options: .regularExpression) else { return line }
+            return String(line[m.upperBound...])
+        }
         while pos < text.length {
             let para = text.paragraphRange(for: NSRange(location: pos, length: 0))
             pos = NSMaxRange(para)
@@ -520,7 +547,12 @@ enum MarkdownWriter {
                 let id = ObjectIdentifier(cell.table)
                 flushCode()
                 if table?.id != id { flushTable(); table = (id, [:]) }
-                let inline = inlineMarkdown(s, content, web: web).replacingOccurrences(of: "|", with: "\\|")
+                var inCell = inlineMarkdown(s, content, web: web)
+                if !web, !(style?.textLists.isEmpty ?? true), content.length > 0 {
+                    // A list cannot stand in a Markdown cell: the item keeps its number, or a dot.
+                    inCell = ((s.attribute(SourceStyles.label, at: content.location, effectiveRange: nil) as? String) ?? "•") + " " + withoutMark(inCell)
+                }
+                let inline = inCell.replacingOccurrences(of: "|", with: "\\|")
                     .replacingOccurrences(of: "  \n", with: "<br>")   // a line break inside a cell cut the row in two
                 let prev = table!.rows[cell.startingRow]?[cell.startingColumn]
                 table!.rows[cell.startingRow, default: [:]][cell.startingColumn] = prev.map { $0 + "<br>" + inline } ?? inline
@@ -543,25 +575,26 @@ enum MarkdownWriter {
             flushCode()
             var line = inlineMarkdown(s, content, web: web)
             var lead = ""
-            // The list mark the importer wrote into the text itself («\t•\t», «\t1.\t»).
-            func withoutMark(_ line: String) -> String {
-                guard let m = line.range(of: #"^\s*([0-9]+|[a-zA-Z]{1,4})?[.)]?\s*[•◦▪‣⁃∙·\-–—*]?\s*\t"#, options: .regularExpression) else { return line }
-                return String(line[m.upperBound...])
-            }
             func source(_ key: NSAttributedString.Key) -> Any? { s.attribute(key, at: content.location, effectiveRange: nil) }
             // A document's numbered heading comes as an item of a list: its style is the source's own word. In a web page the item holds the heading.
-            if !web, let level = style?.headerLevel, level > 0, !(style?.textLists.isEmpty ?? true) {
+            if !web, let level = headingLevel(s, content, body), (style?.headerLevel ?? 0) > 0, !(style?.textLists.isEmpty ?? true) {
                 line = withoutMark(inlineMarkdown(s, content, web: web, plain: true)).trimmingCharacters(in: .whitespaces)
                 lead = String(repeating: "#", count: min(level, 6)) + " " + ((source(SourceStyles.label) as? String).map { $0 + " " } ?? "")
             } else if let lists = style?.textLists, let list = lists.last {
+                // From the level the list begins at: under a heading that is itself the first level («1. Scope», then «1.1»), an
+                // item indented by its own level reads as code.
+                shallowest = lastWasList ? min(shallowest, lists.count - 1) : lists.count - 1
                 // At most 16 levels deep: 20 000 nested lists wrote 40 MB of indentation (monkey 2026-11-29); no document
                 // a person reads nests deeper, and items further in stay items, at the 16th level.
-                let depth = String(repeating: "    ", count: min(lists.count - 1, 16))
+                let depth = String(repeating: "    ", count: min(lists.count - 1 - shallowest, 16))
                 let marker = list.markerFormat.rawValue
                 let ordered = marker.contains("decimal") || marker.contains("roman") || marker.contains("alpha")
                 line = withoutMark(line)
                 let number = source(SourceStyles.ordinal) as? Int ?? (ordered ? s.itemNumber(in: list, at: content.location) : nil)
-                lead = depth + (number.map { "\($0). " } ?? "- ")
+                // «2.1», «(b)», «Article 3»: Markdown counts only 1, 2, 3, so such a number stays as the text it is.
+                let shown = source(SourceStyles.label) as? String
+                if let number, let shown, !["\(number)", "\(number).", "\(number))"].contains(shown) { lead = depth + "- \(shown) " }
+                else { lead = depth + (number.map { "\($0). " } ?? "- ") }
             } else if let level = headingLevel(s, content, body) {
                 line = inlineMarkdown(s, content, web: web, plain: true).trimmingCharacters(in: .whitespaces)   // its links stay, its weight is the heading's
                 lead = String(repeating: "#", count: level) + " " + ((source(SourceStyles.label) as? String).map { $0 + " " } ?? "")
@@ -574,7 +607,7 @@ enum MarkdownWriter {
                 out.append("")
             }
             out.append(lead + line)
-            lastWasHeading = isHeading; lastWasList = isList; lastSpacing = style?.paragraphSpacing ?? 0
+            lastWasHeading = isHeading; lastWasList = isList && !isHeading; lastSpacing = style?.paragraphSpacing ?? 0
         }
         flushTable(); flushCode()
         // At most one blank line in a row; none at the ends.
@@ -622,9 +655,10 @@ enum MarkdownWriter {
 
     /// A short paragraph set wholly bigger than the body text is a heading; bold at body size stays emphasis.
     static func headingLevel(_ s: NSAttributedString, _ r: NSRange, _ body: CGFloat) -> Int? {
+        // Longer than a heading is read: a clause a contract set in a heading's style, whose bold and struck words count.
+        guard r.length <= 200, body > 0 else { return nil }
         // The source's own word for it (a web page's h1, a document's style) before any guess by size.
         if r.length > 0, let l = (s.attribute(.paragraphStyle, at: r.location, effectiveRange: nil) as? NSParagraphStyle)?.headerLevel, l > 0 { return min(l, 6) }
-        guard r.length <= 200, body > 0 else { return nil }
         var size: CGFloat = .greatestFiniteMagnitude
         s.enumerateAttribute(.font, in: r) { v, _, _ in size = min(size, (v as? NSFont)?.pointSize ?? body) }
         let k = size / body

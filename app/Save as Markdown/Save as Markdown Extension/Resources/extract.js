@@ -20,7 +20,7 @@
   // link ending in «#%0A%0A## …» wrote its own lines into the file, above a page that never said them (2026-12-22).
   const href = () => { try { return decodeURI(location.href).replace(/[\s\p{Cc}\p{Cf}]/gu, encodeURIComponent); } catch (e) { return location.href; } };
   // A tag or a picture in a title or a name is its text, not something a Markdown viewer loads.
-  const asText = (s) => seen(s).replace(/<(?=[a-z/!?])|!(?=\[)/gi, "\\$&");
+  const asText = (s) => seen(s).replace(/\\(?=[\\<!])|<(?=[a-z/!?])|!(?=\[)/gi, "\\$&");
   // Two spaces end a line that stays a line: without them a viewer runs the address and the date together.
   const header = (title, facts = "") => `# ${asText(title)}\n\n${facts ? asText(facts) + "  \n" : ""}${href()}  \n${stamp()}\n\n`;
   // Who wrote the page and when, in one line: «By Jane Doe, published 2026-12-01, updated 2026-12-20», each part only
@@ -59,15 +59,21 @@
     };
     walk(schema, 0);
     const is = (o, what) => [].concat(o["@type"] || []).some((t) => what.test(t));
-    const articles = nodes.filter((o) => is(o, /(Article|Posting|Report|Recipe|HowTo)$/));
+    let articles = nodes.filter((o) => is(o, /(Article|Posting|Report)$/));
+    if (!articles.length) articles = nodes.filter((o) => is(o, /(Recipe|HowTo)$/));
+    // An article that names others beside itself says which one this address is.
+    const here = location.pathname.length > 1 ? articles.filter((o) => JSON.stringify([o.url, o["@id"], o.mainEntityOfPage]).includes(location.pathname)) : [];
+    if (here.length) return here[0];
     const called = (o) => clean(String(o.headline || o.name || o.url || ""));
     if (articles.length) return articles.every((o) => called(o) === called(articles[0])) ? articles[0] : null;
     return nodes.find((o) => is(o, /Page$/) && (o.datePublished || o.dateModified || o.author)) || null;
   }
   function dated(about, key, metas) {
-    if (about && typeof about[key] === "string" && about[key]) return about[key];
+    // The first that is a date: «01/12/2026» in one place says nothing, the same day in another may.
+    const own = about && typeof about[key] === "string" ? day(about[key]) : "";
+    if (own) return own;
     for (const m of metas) for (const by of ["property", "name", "itemprop"]) {
-      const found = [...document.querySelectorAll(`meta[${by}="${m}"]`)].map((e) => e.getAttribute("content")).filter(Boolean);
+      const found = [...document.querySelectorAll(`meta[${by}="${m}"]`)].map((e) => day(e.getAttribute("content"))).filter(Boolean);
       // itemprop stands in the page's body too, one for every card or comment.
       if (found.length && (by !== "itemprop" || found.length === 1)) return found[0];
     }
@@ -79,19 +85,26 @@
     const by = clean(r.author);
     // Some pages put a profile's address where the name belongs (article:author is often a Facebook link).
     if (!/\p{L}/u.test(by) || by.length > 120 || /:\/\//.test(by)) return "";
-    const said = [...document.querySelectorAll("meta[content]")].map((e) => e.getAttribute("content"))
-      .concat(JSON.stringify((about && about.author) || ""), [...document.querySelectorAll("[rel~=author]")].map((e) => e.textContent)).join(" ");
-    if (by.split(/[\s,]+/).every((w) => said.includes(w))) return by;
-    const marked = [...document.querySelectorAll('[itemprop="author"], .author, [href*="/author/"], .authors a')]
-      .some((e) => clean(e.textContent).includes(by) && !e.closest('[class*="comment" i], [id*="comment" i], [itemprop="comment"], [itemprop="review"], aside, nav, footer'));
+    const names = by.split(/\s*,\s*/).filter(Boolean), words = (t) => String(t || "").split(/[^\p{L}\p{N}'’-]+/u);
+    const said = new Set([...document.querySelectorAll("meta[content]")].filter((e) => /author|creator|^byl$/i.test(e.getAttribute("name") || e.getAttribute("property") || ""))
+      .map((e) => e.getAttribute("content")).concat(JSON.stringify((about && about.author) || ""), [...document.querySelectorAll("[rel~=author]")].map((e) => e.textContent)).flatMap(words));
+    if (words(by).every((w) => !w || said.has(w))) return by;
+    // Not in a comment, a card or a menu; «comment» in the class of the whole page or article says nothing.
+    const beside = (e) => { for (let p = e; p && !/^(ARTICLE|MAIN|BODY)$/.test(p.tagName); p = p.parentElement)
+      if (/^(ASIDE|NAV|FOOTER)$/.test(p.tagName) && !p.closest("article") || /comment/i.test(`${p.getAttribute("class")} ${p.id}`) || /^(comment|review)$/.test(p.getAttribute("itemprop") || "")) return true;
+      return false; };
+    const marked = [...document.querySelectorAll('[itemprop="author"], .author, [href*="/author/"], .authors a')].filter((e) => !beside(e));
+    const at = names.map((n) => marked.find((e) => clean(e.textContent).includes(n)));
+    // Several names are one text's authors when they stand together.
+    const together = at.every(Boolean) && (names.length === 1 || new Set(at.map((e) => e.parentElement)).size === 1 || new Set(at.map((e) => e.parentElement.parentElement)).size === 1);
     // «By John Gruber» in the page's own plain words, a line that begins so.
     const line = document.body.innerText.split("\n").some((l) => clean(l).toLowerCase().startsWith(`by ${by.toLowerCase()}`));
-    return (marked && !by.includes(",")) || line ? by : "";
+    return together || line ? by : "";
   }
   function facts(r) {
     const about = subject(r.schemaOrgData);
-    const by = author(r, about), first = day(dated(about, "datePublished", ["article:published_time", "datePublished", "dc.date", "date"])),
-      last = day(dated(about, "dateModified", ["article:modified_time", "og:updated_time", "dateModified"]));
+    const by = author(r, about), first = dated(about, "datePublished", ["article:published_time", "datePublished", "dc.date", "date"]),
+      last = dated(about, "dateModified", ["article:modified_time", "og:updated_time", "dateModified"]);
     const parts = [];
     if (by) parts.push(`by ${by}`);
     if (first) parts.push(`published ${first}`);
@@ -199,7 +212,7 @@
       body = (r.content || "").replace(/\\?<\/?font\b[^>]*>/gi, "").replace(/\u200b+/g, "").replace(/[ \t]{2,}/g, " ");
       channel = channel || clean(r.author);   // Shorts lay the page out differently
     } catch (e) {}
-    const meta = [channel && `Channel: ${channel}${subs ? ` (${subs})` : ""}`, info, likes].filter(Boolean).map(seen).join("  \n");
+    const meta = [channel && `Channel: ${channel}${subs ? ` (${subs})` : ""}`, info, likes].filter(Boolean).map(asText).join("  \n");
     if (!body && !meta && !comments.length) return { error: "The page has no text." };
     // A model handed a file without it answers about a video it never read.
     const missing = /^#+ Transcript\b/m.test(body) ? "" : "\n\nTranscript: not captured";
