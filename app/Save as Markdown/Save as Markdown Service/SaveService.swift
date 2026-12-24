@@ -351,8 +351,8 @@ enum SourceStyles {
             case "w:lvl":
                 at = a["w:ilvl"].flatMap(Int.init) ?? 0
                 if let num { own[num, default: [:]][at] = Level() } else { levels[abstract, default: [:]][at] = Level() }
-            case "w:startOverride": if let num { restart[num, default: [:]][at] = Int(v) }
-            case "w:start": change { $0.start = Int(v) ?? 1 }
+            case "w:startOverride": if let num { restart[num, default: [:]][at] = number(v) }
+            case "w:start": change { $0.start = number(v) ?? 1 }
             case "w:numFmt": change { $0.format = v }
             case "w:lvlText": change { $0.text = v }
             case "w:pStyle": change { $0.style = v }
@@ -362,6 +362,8 @@ enum SourceStyles {
             default: break
             }
         }
+        /// Bounded as Word bounds it: counting on from the largest number there is stopped the helper.
+        private func number(_ v: String) -> Int? { Int(v).map { min(max($0, 0), 32_767) } }
         private func change(_ f: (inout Level) -> Void) {
             if let num { if var l = own[num]?[at] { f(&l); own[num]![at] = l } } else if var l = levels[abstract]?[at] { f(&l); levels[abstract]![at] = l }
         }
@@ -407,7 +409,7 @@ enum SourceStyles {
 
     private final class Paragraphs: NSObject, XMLParserDelegate {
         private var out: [Paragraph] = [], open: [Paragraph] = []   // a text box's paragraphs stand inside the one it hangs on
-        private var inText = false, before = 0, aside = 0, automatic = "", titles: Set<String> = ["Title"]
+        private var inText = false, before = 0, aside = 0, titles: Set<String> = ["Title"]
         private let styles: Styles, numbers: Numbers
         private init(_ s: Styles, _ n: Numbers) { styles = s; numbers = n }
         static func all(_ xml: Data, _ styles: Styles, _ numbers: Numbers) -> [Paragraph] {
@@ -548,10 +550,9 @@ enum MarkdownWriter {
                 flushCode()
                 if table?.id != id { flushTable(); table = (id, [:]) }
                 var inCell = inlineMarkdown(s, content, web: web)
-                if !web, !(style?.textLists.isEmpty ?? true), content.length > 0 {
-                    // A list cannot stand in a Markdown cell: the item keeps its number, or a dot.
-                    inCell = ((s.attribute(SourceStyles.label, at: content.location, effectiveRange: nil) as? String) ?? "•") + " " + withoutMark(inCell)
-                }
+                // A list cannot stand in a Markdown cell: the item keeps its number, Word's own instead of the importer's dot.
+                if content.length > 0, let l = s.attribute(SourceStyles.label, at: content.location, effectiveRange: nil) as? String { inCell = l + " " + withoutMark(inCell) }
+                else if !web, !(style?.textLists.isEmpty ?? true) { inCell = inCell.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\t", with: " ") }
                 let inline = inCell.replacingOccurrences(of: "|", with: "\\|")
                     .replacingOccurrences(of: "  \n", with: "<br>")   // a line break inside a cell cut the row in two
                 let prev = table!.rows[cell.startingRow]?[cell.startingColumn]
