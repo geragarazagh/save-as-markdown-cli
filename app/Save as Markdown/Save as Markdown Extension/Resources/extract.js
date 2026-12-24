@@ -84,7 +84,7 @@
     const mine = path(location.href), here = mine ? articles.filter((o) => names(o).some((u) => path(u) === mine)) : [];
     const called = (o) => clean(String(o.headline || o.name || o.url || ""));
     // Two pieces of a site's software may each describe the one article, one of them with its headline cut short.
-    const alike = (a, b) => { const cut = /(…|\.{3})$/.test(a.length < b.length ? a : b); [a, b] = [a, b].map((t) => t.replace(/\s*(…|\.{3})$/, "")).sort((x, y) => x.length - y.length); return a === b || b.startsWith(a) && (cut || a.length > 59); };
+    const alike = (a, b) => { const cut = /(…|\.{3})$/.test(a.length < b.length ? a : b); [a, b] = [a, b].map((t) => t.replace(/\s*(…|\.{3})$/, "")).sort((x, y) => x.length - y.length); return a === b || b.startsWith(a) && (cut || a.length > 59 || /^\s+[|–—-]\s/.test(b.slice(a.length))); };   // «… | Acme Blog»
     if (here.length) return here.every((o) => alike(called(o), called(here[0]))) ? here[0] : null;
     if (articles.length) return articles.every((o) => called(o) === called(articles[0])) ? articles[0] : null;
     return nodes.find((o) => is(o, /Page$/) && (o.datePublished || o.dateModified || o.author)) || null;
@@ -108,7 +108,7 @@
     // A comment is often an <article> itself: such a one is told by its own class, or by the list it stands in.
     // («comments-open» and the like say it of the article they stand on.)
     const says = (c) => /(^|[_-])(comments?|repl(y|ies))([_-]|$)/i.test(c) || /^[cC]omment[A-Z]|[a-z]Comment/.test(c);
-    const only = (c) => /^(has|no|with|without|allow|show|hide|enable)[_A-Z-]/.test(c) || /[_-](has|no|with|without|allow|show|hide)[_-]comments?$|[_-](open|closed?|count|enabled|disabled|status|on|off)$/i.test(c);
+    const only = (c) => /^(has|no|with|without|allow|show|hide|enable)[_A-Z-]/.test(c) || !/^(comment|repl)/i.test(c) && /[_-](has|no|with|without|allow|show|hide)[_-](comments?|replies)([_-]|$)/i.test(c) || /[_-](open|closed?|count|enabled|disabled|status|on|off)$/i.test(c);
     const comment = (p) => `${p.getAttribute("class") || ""} ${p.id}`.split(/\s+/).some((c) => says(c) && !only(c));
     const inside = (p) => { for (; p && !/^(MAIN|BODY)$/.test(p.tagName); p = p.parentElement) if (comment(p) || /^(ASIDE|NAV|FOOTER)$/.test(p.tagName)) return true; return false; };
     // An article without a heading of the first rank, beside a longer one that has it, is a card of another story («Related»).
@@ -116,7 +116,7 @@
     const other = (a) => !!main && !main.contains(a) && !a.contains(main) && a.textContent.length < main.textContent.length;
     const beside = (e) => { for (let p = e; p && !/^(MAIN|BODY)$/.test(p.tagName); p = p.parentElement)
       if (p.tagName === "ARTICLE") return inside(p) || other(p);
-      else if (/^(ASIDE|NAV|FOOTER)$/.test(p.tagName) && !p.closest("article") || /comment/i.test(`${p.getAttribute("class")} ${p.id}`) || /^(comment|review)$/.test(p.getAttribute("itemprop") || "")) return true;
+      else if (/^(ASIDE|NAV|FOOTER)$/.test(p.tagName) && !p.closest("article") || /comment/i.test(`${p.getAttribute("class")} ${p.id}`) || comment(p) || /^(comment|review)$/.test(p.getAttribute("itemprop") || "")) return true;
       return false; };
     // Defuddle cuts out a line marked as the byline even when it takes no name from it, and then nothing says whose the text is.
     if (!by) {
@@ -138,7 +138,8 @@
     const together = at.every(Boolean) && (names.length === 1 || new Set(at.map((e) => e.parentElement)).size === 1 || new Set(at.map((e) => e.parentElement.parentElement)).size === 1);
     // «By John Gruber» in the page's own plain words, a line that begins so: more of them than cards and comments have.
     const byIt = (l) => { const at = clean(l).toLowerCase().indexOf(by.toLowerCase()); return at > 0 && /^((written |posted )?by|von|par|por|автор:?)$/.test(clean(l).toLowerCase().slice(0, at).trim()); };
-    const line = document.body.innerText.split("\n").filter(byIt).length > all.filter((e) => !marked.includes(e) && byIt(e.textContent)).length;
+    const theirs = new Set(all.filter((e) => !marked.includes(e)).map((e) => [e, e.parentElement].find((p) => p && byIt(p.textContent))).filter(Boolean));   // «By <a>Jane</a>»
+    const line = document.body.innerText.split("\n").filter(byIt).length > theirs.size;
     return together || line ? by : "";
   }
   function facts(r) {

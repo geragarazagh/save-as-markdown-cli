@@ -534,9 +534,9 @@ enum SourceStyles {
                     while left >= v { c += r; left -= v }
                 }
                 return format == "upperRoman" ? c.uppercased() : c
-            case "russianLower", "russianUpper":
-                let all = Array("абвгдежзиклмнопрстуфхцчшщыэюя"), c = String(repeating: String(all[(n - 1) % all.count]), count: (n - 1) / all.count + 1)
-                return format == "russianUpper" ? c.uppercased() : c
+            case "russianLower", "russianUpper", "ukrainianLower", "ukrainianUpper":
+                let all = Array(format.hasPrefix("r") ? "абвгдежзиклмнопрстуфхцчшщыэюя" : "абвгґдеєжзиіїйклмнопрстуфхцчшщьюя"), c = String(repeating: String(all[(n - 1) % all.count]), count: (n - 1) / all.count + 1)
+                return format.hasSuffix("Upper") ? c.uppercased() : c
             case "decimalZero": return n < 10 ? "0\(n)" : String(n)
             default: return String(n)
             }
@@ -568,9 +568,11 @@ enum SourceStyles {
             default: break
             }
         }
-        /// LibreOffice names its Russian letters by a sample: «а, б, .., аа, аб, ... (ru)».
+        /// LibreOffice names its Cyrillic letters by a sample: «а, б, .., аа, аб, ... (ru)».
         private static func format(_ s: String) -> String {
-            ["1": "decimal", "a": "lowerLetter", "A": "upperLetter", "i": "lowerRoman", "I": "upperRoman"][s] ?? (s.contains("(") && !s.contains("(ru)") ? "" : s.hasPrefix("а") ? "russianLower" : s.hasPrefix("А") ? "russianUpper" : "")
+            if let f = ["1": "decimal", "a": "lowerLetter", "A": "upperLetter", "i": "lowerRoman", "I": "upperRoman"][s] { return f }
+            let of = s.contains("(uk)") ? "ukrainian" : s.contains("(ru)") || !s.contains("(") ? "russian" : ""
+            return of.isEmpty ? "" : s.hasPrefix("а") ? of + "Lower" : s.hasPrefix("А") ? of + "Upper" : ""
         }
         private static let outlineName = "\u{0}outline"
         private static func number(_ s: String?) -> Int? { s.flatMap(Int.init).map { min(max($0, 0), 32_767) } }
@@ -682,7 +684,7 @@ enum SourceStyles {
         private static let signs: [String: [Int: String]] = [
             "symbol": row(0x41, "ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ").merging(row(0x61, "αβχδεφγηιϕκλμνοπθρστυϖωξψζ")) { $1 }
                 .merging(row(0xA2, "′≤⁄∞ƒ♣♦♥♠↔←↑→↓°±″≥×∝∂•÷≠≡≈…")) { $1 }.merging(row(0xC4, "⊗⊕∅∩∪⊃⊇⊄⊂⊆∈∉∠∇®©™∏√⋅¬∧∨⇔⇐⇑⇒⇓")) { $1 }
-                .merging([0x2D: "−", 0x22: "∀", 0x24: "∃", 0x40: "≅", 0x5C: "∴", 0x5E: "⊥", 0x7E: "∼", 0xE5: "∑", 0xF2: "∫"]) { $1 },
+                .merging([0x2D: "−", 0x22: "∀", 0x24: "∃", 0x27: "∋", 0x40: "≅", 0x5C: "∴", 0x5E: "⊥", 0x7E: "∼", 0xE5: "∑", 0xF2: "∫"]) { $1 },
             "wingdings": [0x6F: "☐", 0xA8: "☐", 0x71: "☐", 0xFD: "☒", 0x78: "☒", 0xFE: "☑", 0xFB: "✗", 0xFC: "✓", 0xE0: "→", 0xDF: "←", 0xE8: "→", 0xD8: "➢", 0x6C: "●", 0x6E: "■", 0xA7: "▪", 0x28: "☎", 0x2A: "✉"],
             "wingdings 2": [0x4F: "✗", 0x50: "✓", 0x51: "☒", 0x52: "☑", 0x53: "☒", 0x54: "☒", 0xA3: "☐"]]
         private static func sign(_ font: String, _ c: Int) -> String? {
@@ -917,7 +919,7 @@ enum MarkdownWriter {
             pos = NSMaxRange(p)
             guard !text.substring(with: p).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
             let style = s.attribute(.paragraphStyle, at: p.location, effectiveRange: nil) as? NSParagraphStyle
-            return (style?.textLists.isEmpty ?? true) && !(style?.textBlocks.last is NSTextTableBlock) && isCode(s, p)
+            return (style?.textLists.isEmpty ?? true) && !(style?.textBlocks.last is NSTextTableBlock) && isCode(s, p) && !hasLink(s, p)
         }
         return false
     }
@@ -997,12 +999,12 @@ enum MarkdownWriter {
     }
 
     /// «10⁶», «m²», «H₂O»: run together with what stands before it a raised number is another number. Letters («5th») stay,
-    /// and a web page's «[1]»; what has no small form is marked («50^1,2», «10^0.5»).
+    /// and a web page's «[1]»; what has no small form is marked («50^1,2», «e^2x»).
     static func raised(_ t: String, up: Bool) -> String {
         let from = Array("0123456789+-−=()n"), to = Array(up ? "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾ⁿ" : "₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎ₙ")
         let c = t.map { $0.isWhitespace ? $0 : from.firstIndex(of: $0).map { to[$0] } }
         if !c.contains(nil) { return String(c.compactMap { $0 }) }
-        return t.first?.isNumber == true && t.contains(where: { ",.".contains($0) }) ? (up ? "^" : "_") + t : t
+        return t.count <= 12 && t.contains(where: \.isNumber) && !t.hasPrefix("[") && t.first?.isWhitespace == false ? (up ? "^" : "_") + t : t
     }
 
     /// A link is kept only where clicking it in a Markdown viewer is safe. From a web page (HTML): http, https and
