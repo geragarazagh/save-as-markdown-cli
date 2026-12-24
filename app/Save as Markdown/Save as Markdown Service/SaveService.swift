@@ -261,17 +261,20 @@ enum DocumentFile {
 
 /// What a Word or OpenDocument file says of its paragraphs and macOS's importer drops (27.3: every heading of a Word file
 /// comes as plain body text or a list item, every numbered list as bullets): headings and numbers, read in the file itself
-/// and put on the paragraphs the importer made (numbers only from Word: OpenDocument's lists come through). Every paragraph is walked, not the headings alone: by its words alone
+/// and put on the paragraphs the importer made (of an OpenDocument file it begins every list anew with 1, and knows no «1.1»). Every paragraph is walked, not the headings alone: by its words alone
 /// «Summary» in a list of contents was taken for the heading further down, which then stayed text. Opus 5.6, 2026-12-24.
 enum SourceStyles {
     /// The number a paragraph shows («2.1», «(b)»), its place in its list, and the list's level: a paragraph numbered by its
     /// style («List Number», a contract's «Clause 2») comes from the importer as no list at all.
     static let label = NSAttributedString.Key("SaveAsMarkdown.label"), ordinal = NSAttributedString.Key("SaveAsMarkdown.ordinal"),
                depth = NSAttributedString.Key("SaveAsMarkdown.depth")
+    /// In place of an ordinal: an item's second paragraph, or a list's heading line; the importer numbers both as items.
+    static let goesOn = -1
 
     static func mark(_ s: NSMutableAttributedString, in file: Data) {
         guard let body = Zip.entry("word/document.xml", in: file) ?? Zip.entry("content.xml", in: file) else { return }
-        let styles = Styles(Zip.entry("word/styles.xml", in: file)), numbers = Numbers(Zip.entry("word/numbering.xml", in: file))
+        let styles = Styles(Zip.entry("word/styles.xml", in: file)), numbers = Numbers(Zip.entry("word/numbering.xml", in: file)),
+            outline = OpenLists(Zip.entry("styles.xml", in: file), body)
         let text = s.string as NSString
         var made: [(range: NSRange, text: String, mark: String)] = [], at = 0
         while at < text.length {
@@ -289,7 +292,7 @@ enum SourceStyles {
         // (27.3), and one that brought only the new one would lose it.
         func twice(_ t: String) -> Bool { !t.isEmpty && whole.components(separatedBy: t).count > 2 }
         var from = 0, edits: [(range: NSRange, with: String)] = []
-        for p in Paragraphs.all(body, styles, numbers) {
+        for p in Paragraphs.all(body, styles, numbers, outline) {
             // A line the importer left out (a text box's, a note's) must not carry the walk to its like far below; a heading is worth a longer look.
             let end = min(from + (p.level == nil ? 30 : 400), made.count)
             guard from < end, let n = (from..<end).first(where: { made[$0].text == p.text || p.holdsBox && made[$0].text.hasPrefix(p.text) }) else { continue }
@@ -429,7 +432,7 @@ enum SourceStyles {
             for i in 0...d where t.contains("%\(i + 1)") { t = t.replacingOccurrences(of: "%\(i + 1)", with: Self.written(c[i] ?? all[i]?.start ?? 1, l.legal ? "decimal" : all[i]?.format ?? "decimal")) }
             return (t.trimmingCharacters(in: .whitespaces), c[d]!, d)
         }
-        private static func written(_ n: Int, _ format: String) -> String {
+        static func written(_ n: Int, _ format: String) -> String {
             guard n > 0, n < 4000 else { return String(n) }
             switch format {
             case "lowerLetter", "upperLetter":
@@ -451,15 +454,80 @@ enum SourceStyles {
         }
     }
 
+    /// OpenDocument's lists: nested elements, whose numbering stands in list styles of the file and of its styles.xml; headings
+    /// can be numbered with no list at all, by the outline.
+    private final class OpenLists: NSObject, XMLParserDelegate {
+        private struct Level { var format = "", before = "", after = "", shown = 1, start = 1, bullet = false }
+        private typealias Count = [Int: Int]
+        private var levels: [String: [Int: Level]] = [:], name = ""
+        private var open: [(style: String, goesOn: Bool)] = [], items: [(fresh: Bool, start: Int?)] = []
+        private var count: Count = [:], kept: [String: Count] = [:], id = "", last = "", outline: Count = [:]
+        init(_ styles: Data?, _ body: Data) {
+            super.init()
+            for xml in [styles, body] { if let xml { let p = XMLParser(data: xml); p.delegate = self; p.parse() } }
+        }
+        /// Only the styles: the text itself is walked by `Paragraphs`.
+        func parser(_ p: XMLParser, didStartElement e: String, namespaceURI: String?, qualifiedName: String?, attributes a: [String: String]) {
+            switch e {
+            case "text:list-style": name = a["style:name"] ?? ""
+            case "text:outline-style": name = Self.outlineName
+            case "text:list-level-style-number", "text:outline-level-style", "text:list-level-style-bullet", "text:list-level-style-image":
+                guard let n = a["text:level"].flatMap(Int.init), (1...10).contains(n) else { return }
+                let formats = ["1": "decimal", "a": "lowerLetter", "A": "upperLetter", "i": "lowerRoman", "I": "upperRoman"]
+                levels[name, default: [:]][n] = Level(format: formats[a["style:num-format"] ?? ""] ?? "", before: a["style:num-prefix"] ?? "", after: a["style:num-suffix"] ?? "",
+                    shown: max(Self.number(a["text:display-levels"]) ?? 1, 1), start: Self.number(a["text:start-value"]) ?? 1, bullet: e.hasSuffix("bullet") || e.hasSuffix("image"))
+            case "office:text": p.abortParsing()
+            default: break
+            }
+        }
+        private static let outlineName = "\u{0}outline"
+        private static func number(_ s: String?) -> Int? { s.flatMap(Int.init).map { min(max($0, 0), 32_767) } }
+
+        func begin(_ e: String, _ a: [String: String]) {
+            if e == "text:list" {
+                let goesOn = a["text:continue-numbering"] == "true"
+                let style = a["text:style-name"] ?? open.last?.style ?? ""
+                if open.isEmpty {
+                    kept[id] = count
+                    if let of = a["text:continue-list"], let c = kept[of] { count = c } else if !(goesOn && style == last) { count = [:] }
+                    id = a["xml:id"] ?? ""; last = style
+                } else if !goesOn, items.last?.fresh == false { count = count.filter { $0.key <= open.count } }
+                open.append((style, goesOn))
+            } else { items.append((e == "text:list-item", Self.number(a["text:start-value"]))) }   // a list's header has no number
+        }
+        func end(_ e: String) { if e == "text:list" { _ = open.popLast() } else { _ = items.popLast() } }
+
+        /// The number of a paragraph beginning here: an item's first one has it, another goes on with the item (`goesOn`).
+        func next(heading level: Int?, _ a: [String: String]) -> (label: String, ordinal: Int?, depth: Int)? {
+            if open.isEmpty {
+                guard let level, a["text:is-list-header"] != "true", let l = levels[Self.outlineName]?[level], !l.format.isEmpty else { return nil }
+                if a["text:restart-numbering"] == "true" { outline[level] = (Self.number(a["text:start-value"]) ?? l.start) - 1 }
+                return take(&outline, level, Self.outlineName, nil)
+            }
+            guard let item = items.last, item.fresh else { return ("", SourceStyles.goesOn, open.count - 1) }
+            items[items.count - 1].fresh = false
+            return take(&count, open.count, open[open.count - 1].style, item.start)
+        }
+        private func take(_ c: inout Count, _ n: Int, _ style: String, _ start: Int?) -> (label: String, ordinal: Int?, depth: Int)? {
+            guard let all = levels[style], let l = all[n] else { return nil }
+            c[n] = start ?? (c[n] ?? l.start - 1) + 1
+            c = c.filter { $0.key <= n }
+            guard !l.bullet, !l.format.isEmpty else { return ("", nil, n - 1) }
+            // «1.1»: as many levels as it shows, those without a number of their own left out.
+            let parts = (max(1, n - l.shown + 1)...n).compactMap { i in all[i].flatMap { $0.format.isEmpty ? nil : Numbers.written(c[i] ?? $0.start, $0.format) } }
+            return ((l.before + parts.joined(separator: ".") + l.after).trimmingCharacters(in: .whitespaces), c[n]!, n - 1)
+        }
+    }
+
     private struct Paragraph { var isWord = false, text = "", level: Int?, number: (label: String, ordinal: Int?, depth: Int)?, holdsBox = false, cut = false, stays = false, lost: [(after: Int, spaces: Int, sign: String)] = [], gone: [(from: Int, to: Int, text: String)] = []; var moved: Bool { cut && !stays }; var style = "", list: Int?, depth: Int? }
 
     private final class Paragraphs: NSObject, XMLParserDelegate {
         private var out: [Paragraph] = [], open: [Paragraph] = []   // a text box's paragraphs stand inside the one it hangs on
         private var inText = false, before = 0, aside = 0, moving = 0, deleting = 0, movedAt = 0, titles: Set<String> = ["Title"]
-        private let styles: Styles, numbers: Numbers
-        private init(_ s: Styles, _ n: Numbers) { styles = s; numbers = n }
-        static func all(_ xml: Data, _ styles: Styles, _ numbers: Numbers) -> [Paragraph] {
-            let d = Paragraphs(styles, numbers), p = XMLParser(data: xml)
+        private let styles: Styles, numbers: Numbers, lists: OpenLists
+        private init(_ s: Styles, _ n: Numbers, _ l: OpenLists) { styles = s; numbers = n; lists = l }
+        static func all(_ xml: Data, _ styles: Styles, _ numbers: Numbers, _ lists: OpenLists) -> [Paragraph] {
+            let d = Paragraphs(styles, numbers, lists), p = XMLParser(data: xml)
             p.delegate = d; p.parse()
             return d.out
         }
@@ -474,8 +542,11 @@ enum SourceStyles {
             switch e {
             case "style:style": if a["style:parent-style-name"] == "Title", let n = a["style:name"] { titles.insert(n) }
             case "w:p": begin(Paragraph(isWord: true))
-            case "text:p": begin(Paragraph(level: titles.contains(a["text:style-name"] ?? "") ? 1 : nil))
-            case "text:h": begin(Paragraph(level: a["text:outline-level"].flatMap(Int.init).map { min(max($0, 1), 6) } ?? 1))
+            case "text:list", "text:list-item", "text:list-header": lists.begin(e, a)
+            case "text:p": begin(Paragraph(level: titles.contains(a["text:style-name"] ?? "") ? 1 : nil, number: lists.next(heading: nil, a)))
+            case "text:h":
+                let level = a["text:outline-level"].flatMap(Int.init) ?? 1
+                begin(Paragraph(level: min(max(level, 1), 6), number: lists.next(heading: level, a)))
             case "w:t": inText = true
             default: break
             }
@@ -526,6 +597,7 @@ enum SourceStyles {
             case "w:moveFrom": movedAway(); moving = max(moving - 1, 0)
             case "w:del": deleting = max(deleting - 1, 0)
             case "w:t": inText = false
+            case "text:list", "text:list-item", "text:list-header": lists.end(e)
             case "w:p", "text:p", "text:h":
                 guard var p = open.popLast() else { return }
                 let own = p.style.isEmpty ? nil : styles.numbering(p.style)
@@ -646,7 +718,7 @@ enum MarkdownWriter {
             }
             flushCode()
             var line = inlineMarkdown(s, content, web: web)
-            var lead = ""
+            var lead = "", alone = false
             func source(_ key: NSAttributedString.Key) -> Any? { s.attribute(key, at: content.location, effectiveRange: nil) }
             let isItem = !(style?.textLists.isEmpty ?? true)
             // A document's numbered heading comes as an item of a list: its style is the source's own word. In a web page the item holds the heading.
@@ -671,7 +743,12 @@ enum MarkdownWriter {
                 let number = source(SourceStyles.ordinal) as? Int ?? (ordered ? lists.last.map { s.itemNumber(in: $0, at: content.location) } : nil)
                 // «2.1», «(b)», «Article 3»: Markdown counts only 1, 2, 3, so such a number stays as the text it is.
                 let shown = source(SourceStyles.label) as? String
-                if let number, let shown, !["\(number)", "\(number).", "\(number))"].contains(shown) { lead = depth + "- \(shown) " }
+                if number == SourceStyles.goesOn {
+                    // Under no item it is a plain line: indented, it would be code.
+                    lead = lastWasList ? depth + "    " : ""
+                    alone = !lastWasList
+                    if let last = out.last, !last.isEmpty { out.append("") }
+                } else if let number, let shown, !["\(number)", "\(number).", "\(number))"].contains(shown) { lead = depth + "- \(shown) " }
                 else { lead = depth + (number.map { "\($0). " } ?? "- ") }
             } else if let level = headingLevel(s, content, body) {
                 line = inlineMarkdown(s, content, web: web, plain: true).trimmingCharacters(in: .whitespaces)   // its links stay, its weight is the heading's
@@ -679,7 +756,7 @@ enum MarkdownWriter {
             }
             // A blank line where the source keeps paragraphs apart (HTML <p>, RTF space after) and around headings,
             // so Markdown does not run them together; lines of plain text set close (Notes, TextEdit) stay one per line.
-            let isList = isItem || !lead.isEmpty && !lead.hasPrefix("#"), isHeading = lead.hasPrefix("#")
+            let isList = isItem && !alone || !lead.isEmpty && !lead.hasPrefix("#"), isHeading = lead.hasPrefix("#")
             if let last = out.last, !last.isEmpty,
                isHeading || lastWasHeading || isList != lastWasList || (!isList && (lastSpacing > 0 || (style?.paragraphSpacingBefore ?? 0) > 0)) {
                 out.append("")
