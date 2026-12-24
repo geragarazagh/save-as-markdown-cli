@@ -98,18 +98,18 @@ enum MarkdownFile {
     /// a rule between the texts, paths stand one to a line, files are copied together as Finder copies them. A text
     /// that was not saved is an error here and is not copied.
     static func deliver(_ docs: [(title: String, md: String)]) -> (paths: [String], errors: [Error]) {
-        var paths: [String] = [], texts: [String] = [], errors: [Error] = []
+        var paths: [String] = [], copied: [(title: String, md: String)] = [], errors: [Error] = []
         let dir = Settings.folder(Settings.saveTo)
         for doc in docs {
             do {
                 guard !doc.md.isEmpty else { throw Failure(message: "Nothing to save.") }
                 if let dir { paths.append(try save(title: doc.title, md: doc.md, in: dir)) }
-                texts.append(doc.md)
+                copied.append(doc)
             } catch { errors.append(error) }
         }
-        guard !texts.isEmpty else { return (paths, errors) }
+        guard !copied.isEmpty else { return (paths, errors) }
         switch Settings.effectiveCopy {
-        case "markdown": put(joined(texts))
+        case "markdown": put(joined(copied))
         case "path": put(paths.joined(separator: "\n"))
         case "file": putFiles(paths)
         default: break
@@ -118,9 +118,11 @@ enum MarkdownFile {
         return (paths, errors)
     }
 
-    static func joined(_ texts: [String]) -> String {
-        guard texts.count > 1 else { return texts.first ?? "" }
-        return texts.map { $0.trimmingCharacters(in: .newlines) }.joined(separator: "\n\n---\n\n") + "\n"
+    /// Of several texts each says whose it is: its file is named only outside, and the clipboard has no outside.
+    static func joined(_ docs: [(title: String, md: String)]) -> String {
+        guard docs.count > 1 else { return docs.first?.md ?? "" }
+        return docs.map { "**\($0.title.replacingOccurrences(of: #"([\\*_`\[\]<])"#, with: "\\\\$1", options: .regularExpression))**\n\n" + $0.md.trimmingCharacters(in: .newlines) }
+            .joined(separator: "\n\n---\n\n") + "\n"
     }
 
     /// A plain string, the one form every app pastes.
