@@ -12,8 +12,8 @@
 // - A background check downloads by itself and offers the install through updater(_:willInstallUpdateOnQuit:...),
 //   where it goes in at once; a check asked by the CLI is a user-initiated one, every question answered «install».
 // - Sandboxed, so Sparkle's sandbox recipe stays: Installer.xpc (SUEnableInstallerLauncherService) does the install
-//   outside the sandbox. The feed and the image are EdDSA-signed (SUPublicEDKey) and the new app must carry the same
-//   Developer ID signature.
+//   outside the sandbox. The feed and the image are EdDSA-signed (SUPublicEDKey): Sparkle opens no image that key did not
+//   sign (to let a key be changed, it also takes one signed by the same Developer ID team).
 // - The CLI hears a check it asked for through two files in the app group's container (update.request, update.log): a
 //   sandboxed app's launch arguments and distributed notifications with a payload are not reliable across the sandbox,
 //   and a file is.
