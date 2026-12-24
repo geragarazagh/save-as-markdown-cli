@@ -1,13 +1,13 @@
 ---
 name: save-as-markdown-cli
-description: "Sets up and checks Save as Markdown's CLI edition (a Safari page or any app's selected text to a .md file from the right-click menu; no window) via save-as-markdown-cli: where files go, what is copied, the Safari extension's state, silent update. Use when installing, inspecting or configuring save-as-markdown-cli, or when Save as Markdown with no window must be set from a terminal."
+description: "Sets up and checks Save as Markdown's CLI edition (a Safari page, any app's selected text or documents picked in Finder to a .md file from the right-click menu; no window) via save-as-markdown-cli: where files go, what is copied, the Safari extension's state, silent update. Use when installing, inspecting or configuring save-as-markdown-cli, or when Save as Markdown with no window must be set from a terminal."
 license: MIT
 compatibility: "Apple silicon Mac, macOS 13+, with Save as Markdown's CLI edition installed (brew install geragarazagh/tap/save-as-markdown-cli)."
 ---
 
 # Save as Markdown (CLI edition)
 
-Save as Markdown puts «Save as Markdown» into the right-click menu: in Safari (a Safari Web Extension) it saves the page, and on selected text in any app (a Services item) it saves the selection, as a `.md` file named «YYYY-MM-DD HH-MM-SS Title.md». Title is the page's title in Safari, the selection's first line elsewhere. The CLI edition has no window: every setting is a `save-as-markdown-cli` command, and updates install themselves silently. The system shows it as «Save as Markdown» with its icon. The windowed edition (`brew install geragarazagh/tap/save-as-markdown`) is the same app with a settings window; only one of the two is installed at a time (same bundle id, same settings).
+Save as Markdown puts «Save as Markdown» into the right-click menu: in Safari (a Safari Web Extension) it saves the page, and on selected text in any app (a Services item) it saves the selection, as a `.md` file named «YYYY-MM-DD HH-MM-SS Title.md». Title is the page's title in Safari, the selection's first line elsewhere. The same item on documents in Finder (docx, doc, odt, rtf, rtfd, html; several at once too) saves their text, each under the document's name, with headings and list numbers from Word and OpenDocument files (doc and rtf: headings only as far as their size shows them; footnotes are not kept). The CLI edition has no window: every setting is a `save-as-markdown-cli` command, and updates install themselves silently. The system shows it as «Save as Markdown» with its icon. The windowed edition (`brew install geragarazagh/tap/save-as-markdown`) is the same app with a settings window; only one of the two is installed at a time (same bundle id, same settings).
 
 ## Locate the CLI
 

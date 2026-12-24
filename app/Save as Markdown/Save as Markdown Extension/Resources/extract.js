@@ -21,7 +21,8 @@
   const href = () => { try { return decodeURI(location.href).replace(/[\s\p{Cc}\p{Cf}]/gu, encodeURIComponent); } catch (e) { return location.href; } };
   // A tag or a picture in a title or a name is its text, not something a Markdown viewer loads.
   const asText = (s) => seen(s).replace(/<(?=[a-z/!?])|!(?=\[)/gi, "\\$&");
-  const header = (title, facts = "") => `# ${asText(title)}\n\n${facts ? asText(facts) + "\n" : ""}${href()}\n${stamp()}\n\n`;
+  // Two spaces end a line that stays a line: without them a viewer runs the address and the date together.
+  const header = (title, facts = "") => `# ${asText(title)}\n\n${facts ? asText(facts) + "  \n" : ""}${href()}  \n${stamp()}\n\n`;
   // Who wrote the page and when, in one line: «By Jane Doe, published 2026-12-01, updated 2026-12-20», each part only
   // when the page itself names it, no line when it names none. Why: Defuddle takes the byline out of the text as page
   // furniture, so a saved article no longer said whose it was or how old, the first things a reader (or a model fed the
@@ -196,7 +197,7 @@
       body = (r.content || "").replace(/\\?<\/?font\b[^>]*>/gi, "").replace(/\u200b+/g, "").replace(/[ \t]{2,}/g, " ");
       channel = channel || clean(r.author);   // Shorts lay the page out differently
     } catch (e) {}
-    const meta = [channel && `Channel: ${channel}${subs ? ` (${subs})` : ""}`, info, likes].filter(Boolean).map(seen).join("\n");
+    const meta = [channel && `Channel: ${channel}${subs ? ` (${subs})` : ""}`, info, likes].filter(Boolean).map(seen).join("  \n");
     if (!body && !meta && !comments.length) return { error: "The page has no text." };
     // A model handed a file without it answers about a video it never read.
     const missing = /^#+ Transcript\b/m.test(body) ? "" : "\n\nTranscript: not captured";
