@@ -19,8 +19,8 @@
   // What is no letter, a space or a line break, stays encoded: «Annual%20Report.pdf» was cut at the space, and a
   // link ending in «#%0A%0A## …» wrote its own lines into the file, above a page that never said them (2026-12-22).
   const href = () => { try { return decodeURI(location.href).replace(/[\s\p{Cc}\p{Cf}]/gu, encodeURIComponent); } catch (e) { return location.href; } };
-  // A tag or a picture in a title or a name is its text, not something a Markdown viewer loads.
-  const asText = (s) => seen(s).replace(/\\(?=[\\<!])|<(?=[a-z/!?])|!(?=\[)/gi, "\\$&");
+  // A tag, a picture or a link in a title or a name is its text, not something a Markdown viewer loads.
+  const asText = (s) => seen(s).replace(/\\(?=[\\<!\]])|<(?=[a-z/!?])|!(?=\[)|\](?=\()/gi, "\\$&");
   // Two spaces end a line that stays a line: without them a viewer runs the address and the date together.
   const header = (title, facts = "") => `# ${asText(title)}\n\n${facts ? asText(facts) + "  \n" : ""}${href()}  \n${stamp()}\n\n`;
   // Who wrote the page and when, in one line: «By Jane Doe, published 2026-12-01, updated 2026-12-20», each part only
@@ -34,9 +34,11 @@
     s = clean(String(s || ""));
     const p = (n) => String(n).padStart(2, "0");
     if (/^[12]\d{3}(-(0[1-9]|1[0-2]))?$/.test(s)) return s <= new Date().toISOString().slice(0, s.length) ? s : "";
-    const two = s.match(/^(\d{1,2})[./-](\d{1,2})[./-]\d{4}\b/);
-    if (two && +two[1] <= 12 && +two[2] <= 12 && +two[1] !== +two[2]) return "";
     let m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?!\d)/);
+    // With dots the day stands first everywhere («01.12.2026»); with strokes only a number past 12 tells which one it is.
+    const two = s.match(/^(\d{1,2})([./-])(\d{1,2})\2(\d{4})\b/);
+    if (two && (two[2] === "." || +two[1] > 12)) m = [0, two[4], p(+two[3]), p(+two[1])];
+    else if (two && +two[3] <= 12 && +two[1] !== +two[3]) return "";
     if (!m) {
       const d = /\b\d{4}\b/.test(s) ? new Date(s) : new Date(NaN);
       if (isNaN(d)) return "";
@@ -50,7 +52,7 @@
   // <time> it meets, which on a list is some entry's and on MDN the last change (seen 2026-12-23): no date rather than that.
   // The one text the page's schema.org data is about: its article, or the page itself. Null when it lists several articles
   // (a blog's front page), whose dates and authors are its entries', and never a comment's, a review's or a video's.
-  function subject(schema) {
+  function nodesOf(schema) {
     const nodes = [];
     const walk = (o, depth) => {
       if (!o || typeof o !== "object" || depth > 4) return;
@@ -58,11 +60,26 @@
       nodes.push(o); walk(o["@graph"], depth + 1); walk(o.mainEntity, depth + 1);
     };
     walk(schema, 0);
+    return nodes;
+  }
+  // Defuddle strings together the headlines of every article the page's data names («Twelve, Post one» for a post with
+  // one beside it): then the page's own title.
+  function titleOf(r) {
+    const title = clean(r.title), own = clean((document.querySelector('meta[property="og:title"]') || {}).content) || clean(document.title);
+    const heads = nodesOf(r.schemaOrgData).map((o) => clean(typeof o.headline === "string" ? o.headline : "")).filter((h) => h && h !== title && title.includes(h));
+    return (new Set(heads).size > 1 && own) || title || own;
+  }
+  function subject(schema) {
+    const nodes = nodesOf(schema);
     const is = (o, what) => [].concat(o["@type"] || []).some((t) => what.test(t));
     let articles = nodes.filter((o) => is(o, /(Article|Posting|Report)$/));
     if (!articles.length) articles = nodes.filter((o) => is(o, /(Recipe|HowTo)$/));
+    if (!articles.length && nodes.some((o) => is(o, /^QAPage$/))) articles = nodes.filter((o) => is(o, /^Question$/));
     // An article that names others beside itself says which one this address is.
-    const here = location.pathname.length > 1 ? articles.filter((o) => JSON.stringify([o.url, o["@id"], o.mainEntityOfPage]).includes(location.pathname)) : [];
+    // Whole paths, not parts of them: a blog's «/blog» stands in the address of every entry, «/post/1» in «/post/12».
+    const path = (u) => { try { return decodeURI(new URL(u, location.href).pathname).replace(/\/+$/, ""); } catch (e) { return ""; } };
+    const names = (o) => [o.url, o["@id"]].concat(o.mainEntityOfPage || []).map((v) => (v && typeof v === "object" ? v["@id"] || v.url : v)).filter((v) => typeof v === "string" && v);
+    const mine = path(location.href), here = mine ? articles.filter((o) => names(o).some((u) => path(u) === mine)) : [];
     if (here.length) return here[0];
     const called = (o) => clean(String(o.headline || o.name || o.url || ""));
     if (articles.length) return articles.every((o) => called(o) === called(articles[0])) ? articles[0] : null;
@@ -82,23 +99,33 @@
   // Defuddle's author falls back on whatever the page marks as one, a commenter too. Taken when the page's own data or its
   // rel=author link says that name, when it is one name standing outside the comments, or when a line reads «By …».
   function author(r, about) {
-    const by = clean(r.author);
+    const by = clean(r.author).split(/\s+[|·•]\s+/)[0];   // «Jane Doe | 5 min read»
+    // Not in a comment, a card or a menu; «comment» in the class of the whole page or article says nothing.
+    // A comment is often an <article> itself: such a one is told by its own class, or by the list it stands in.
+    const comment = (p) => /(^|\s)(js-|c-)?comments?([\s_-](item|body|list|area|thread|section|wrapper|container)\b|\s|$)/i.test(`${p.getAttribute("class") || ""} ${p.id}`);
+    const inside = (p) => { for (; p && !/^(MAIN|BODY)$/.test(p.tagName); p = p.parentElement) if (comment(p)) return true; return false; };
+    const beside = (e) => { for (let p = e; p && !/^(MAIN|BODY)$/.test(p.tagName); p = p.parentElement)
+      if (p.tagName === "ARTICLE") return inside(p);
+      else if (/^(ASIDE|NAV|FOOTER)$/.test(p.tagName) && !p.closest("article") || /comment/i.test(`${p.getAttribute("class")} ${p.id}`) || /^(comment|review)$/.test(p.getAttribute("itemprop") || "")) return true;
+      return false; };
+    // Defuddle cuts out a line marked as the byline even when it takes no name from it, and then nothing says whose the text is.
+    if (!by) {
+      const lines = [...document.querySelectorAll(".byline")].filter((e) => !beside(e));
+      const name = lines.length === 1 ? clean(lines[0].innerText).replace(/^((written |posted )?by|von|par|por|автор:?)\s+/i, "") : "";
+      return /^\p{Lu}[^\d|·•:/]{2,60}$/u.test(name) ? name : "";
+    }
     // Some pages put a profile's address where the name belongs (article:author is often a Facebook link).
     if (!/\p{L}/u.test(by) || by.length > 120 || /:\/\//.test(by)) return "";
     const names = by.split(/\s*,\s*/).filter(Boolean), words = (t) => String(t || "").split(/[^\p{L}\p{N}'’-]+/u);
     const said = new Set([...document.querySelectorAll("meta[content]")].filter((e) => /author|creator|^byl$/i.test(e.getAttribute("name") || e.getAttribute("property") || ""))
       .map((e) => e.getAttribute("content")).concat(JSON.stringify((about && about.author) || ""), [...document.querySelectorAll("[rel~=author]")].map((e) => e.textContent)).flatMap(words));
     if (words(by).every((w) => !w || said.has(w))) return by;
-    // Not in a comment, a card or a menu; «comment» in the class of the whole page or article says nothing.
-    const beside = (e) => { for (let p = e; p && !/^(ARTICLE|MAIN|BODY)$/.test(p.tagName); p = p.parentElement)
-      if (/^(ASIDE|NAV|FOOTER)$/.test(p.tagName) && !p.closest("article") || /comment/i.test(`${p.getAttribute("class")} ${p.id}`) || /^(comment|review)$/.test(p.getAttribute("itemprop") || "")) return true;
-      return false; };
-    const marked = [...document.querySelectorAll('[itemprop="author"], .author, [href*="/author/"], .authors a')].filter((e) => !beside(e));
+    const marked = [...document.querySelectorAll('[itemprop="author"], .author, .byline, [href*="/author/"], .authors a')].filter((e) => !beside(e));
     const at = names.map((n) => marked.find((e) => clean(e.textContent).includes(n)));
     // Several names are one text's authors when they stand together.
     const together = at.every(Boolean) && (names.length === 1 || new Set(at.map((e) => e.parentElement)).size === 1 || new Set(at.map((e) => e.parentElement.parentElement)).size === 1);
     // «By John Gruber» in the page's own plain words, a line that begins so.
-    const line = document.body.innerText.split("\n").some((l) => clean(l).toLowerCase().startsWith(`by ${by.toLowerCase()}`));
+    const line = document.body.innerText.split("\n").some((l) => { const at = clean(l).toLowerCase().indexOf(by.toLowerCase()); return at > 0 && /^((written |posted )?by|von|par|por|автор:?)$/.test(clean(l).toLowerCase().slice(0, at).trim()); });
     return together || line ? by : "";
   }
   function facts(r) {
@@ -182,7 +209,7 @@
         .replace(/^\s*-\s*$\n?/gm, "");
       // Source cards come indented by tabs; a list inside a list and code are indented too, and mean it.
       md = outsideCode(md, (t) => t.replace(/^[ \t]+(?=\S)(?![-*+] |\d+[.)] )/gm, ""));
-      return `## ${m ? m[1] : clean(h && h.innerText)}\n\n${md}`;
+      return `## ${asText(m ? m[1] : clean(h && h.innerText))}\n\n${md}`;
     });
     const q = clean(new URLSearchParams(location.search).get("q")) || "Google AI Mode";
     return { title: q, md: header(`Google AI Mode: ${q}`) + tidy(turns.join("\n\n")) };
@@ -273,7 +300,7 @@
       const kind = document.querySelector('meta[property="og:type"]'), one = subject(r.schemaOrgData);
       if (!(kind && kind.content === "article") && !(one && !/Page$/.test([].concat(one["@type"])[0]))) about = "";
     }
-    const title = clean(r.title) || clean(document.title) || location.hostname;
+    const title = titleOf(r) || location.hostname;
     md = tidy(md);
     return md ? { title, md: header(title, about) + md } : { error: "The page has no text." };
   }
