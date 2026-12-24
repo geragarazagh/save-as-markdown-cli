@@ -3,6 +3,7 @@
 // over RTF, WebKit HTML, Chromium and Electron plain text only; whatever rich text comes is turned into Markdown
 // (headings, bold, italic, code, strikethrough, links, lists, tables), plain text is saved as it is. Opus 5.5, 2026-11-29.
 import AppKit
+import Compression
 import UniformTypeIdentifiers
 
 final class SaveService: NSObject {
@@ -214,7 +215,7 @@ enum DocumentFile {
                 }
             } else {
                 let read = try NSMutableAttributedString(url: url, options: [.documentType: type], documentAttributes: nil)
-                if type == .officeOpenXML || type == .openDocument, let data = try? Data(contentsOf: url) { StyledHeadings.mark(read, in: data) }
+                if type == .officeOpenXML || type == .openDocument, let data = try? Data(contentsOf: url) { SourceStyles.mark(read, in: data) }
                 s = read
             }
         } catch {
@@ -241,90 +242,205 @@ enum DocumentFile {
             let cf = CFStringConvertIANACharSetNameToEncoding(head[r].trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) as CFString)
             if cf != kCFStringEncodingInvalidId { encoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cf)) }
         }
+        // One broken byte in a UTF-8 page is one «�», not the whole page read as Latin-1 («Ð¿Ñ€Ð¸Ð²ÐµÑ‚»). Told by what stands
+        // around it: in UTF-8 text the rest reads, in any other encoding nearly every letter past ASCII breaks.
+        let asUTF8 = String(decoding: data, as: UTF8.self)
+        let past = asUTF8.unicodeScalars.filter { !$0.isASCII }.count, broken = asUTF8.unicodeScalars.filter { $0 == "\u{FFFD}" }.count
+        if encoding == .utf8 || broken * 4 < past { return Data(asUTF8.utf8) }
         // A page that names one encoding and is written in another: read as Latin-1, where every byte is a character.
         let s = String(data: data, encoding: encoding) ?? String(data: data, encoding: .isoLatin1) ?? ""
         return Data(s.utf8)
     }
 }
 
-/// The headings of a Word or OpenDocument file. Both name them (a style, an outline level), and macOS's importer passes on
-/// at most their size (27.3: every heading of a Word file comes as plain body text), so they are looked up in the file itself and put on the paragraphs the importer made, found
-/// by their words, in order. A paragraph not found stays text. Opus 5.6, 2026-12-23.
-enum StyledHeadings {
+/// What a Word or OpenDocument file says of its paragraphs and macOS's importer drops (27.3: every heading of a Word file
+/// comes as plain body text or a list item, every numbered list as bullets): headings and numbers, read in the file itself
+/// and put on the paragraphs the importer made. Every paragraph is walked, not the headings alone: by its words alone
+/// «Summary» in a list of contents was taken for the heading further down, which then stayed text. Opus 5.6, 2026-12-24.
+enum SourceStyles {
+    /// The number a heading shows («2.1»), and an item's place in its list.
+    static let label = NSAttributedString.Key("SaveAsMarkdown.label"), ordinal = NSAttributedString.Key("SaveAsMarkdown.ordinal")
+
     static func mark(_ s: NSMutableAttributedString, in file: Data) {
         guard let body = Zip.entry("word/document.xml", in: file) ?? Zip.entry("content.xml", in: file) else { return }
-        let levels = Zip.entry("word/styles.xml", in: file).map(Styles.levels) ?? { _ in nil }, text = s.string as NSString
+        let styles = Styles(Zip.entry("word/styles.xml", in: file)), numbers = Numbers(Zip.entry("word/numbering.xml", in: file))
+        let text = s.string as NSString
+        var made: [(range: NSRange, text: String)] = [], at = 0
+        while at < text.length {
+            let p = text.paragraphRange(for: NSRange(location: at, length: 0))
+            at = NSMaxRange(p)
+            var t = text.substring(with: p)
+            // The importer writes an item's mark into its text («\t•\tScope»).
+            if let l = (s.attribute(.paragraphStyle, at: p.location, effectiveRange: nil) as? NSParagraphStyle)?.textLists, !l.isEmpty,
+               let m = t.range(of: #"^\t[^\t]*\t"#, options: .regularExpression) { t.removeSubrange(m) }
+            t = plain(t)
+            if !t.isEmpty { made.append((p, t)) }
+        }
         var from = 0
-        for h in Paragraphs.headings(body, levels) {
-            var at = from
-            while at < text.length {
-                let p = text.paragraphRange(for: NSRange(location: at, length: 0))
-                at = NSMaxRange(p)
-                guard plain(text.substring(with: p)) == h.text else { continue }
-                let style = (s.attribute(.paragraphStyle, at: p.location, effectiveRange: nil) as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
-                style.headerLevel = h.level
-                s.addAttribute(.paragraphStyle, value: style, range: p)
-                from = at
-                break
-            }
+        for p in Paragraphs.all(body, styles, numbers) {
+            // A line the importer left out (a text box's, a note's) must not carry the walk to its like far below; a heading is worth a longer look.
+            let end = min(from + (p.level == nil ? 30 : 400), made.count)
+            guard from < end, let n = (from..<end).first(where: { made[$0].text == p.text || p.holdsBox && made[$0].text.hasPrefix(p.text) }) else { continue }
+            from = n + 1
+            let r = made[n].range
+            if let level = p.level {
+                let style = (s.attribute(.paragraphStyle, at: r.location, effectiveRange: nil) as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
+                style.headerLevel = level
+                s.addAttribute(.paragraphStyle, value: style, range: r)
+                if let l = p.number?.label, !l.isEmpty { s.addAttribute(label, value: l, range: r) }
+            } else if let n = p.number { s.addAttribute(ordinal, value: n.ordinal, range: r) }
         }
     }
 
     private static func plain(_ t: String) -> String { t.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
 
-    /// Style id to heading level: the style's outline level, or the one it is based on; the title is a first level.
+    /// Word's styles: a style's outline level and list, its own or those of the one it is based on; the title is a first level.
     private final class Styles: NSObject, XMLParserDelegate {
-        private var level: [String: Int] = [:], base: [String: String] = [:], id = ""
-        static func levels(_ xml: Data) -> (String) -> Int? {
-            let d = Styles(), p = XMLParser(data: xml)
-            p.delegate = d; p.parse()
-            return { id in
-                var id = id
-                for _ in 0..<20 { if let l = d.level[id] { return l < 9 ? min(l + 1, 6) : nil }; guard let b = d.base[id] else { return nil }; id = b }
-                return nil
-            }
+        private var level: [String: Int] = [:], list: [String: Int] = [:], depth: [String: Int] = [:], base: [String: String] = [:], id = ""
+        init(_ xml: Data?) {
+            super.init()
+            guard let xml else { return }
+            let p = XMLParser(data: xml); p.delegate = self; p.parse()
         }
+        private func up<T>(_ id: String, _ value: (String) -> T?) -> T? {
+            var id = id
+            for _ in 0..<20 { if let v = value(id) { return v }; guard let b = base[id] else { return nil }; id = b }
+            return nil
+        }
+        func heading(_ id: String) -> Int? { up(id) { level[$0] }.flatMap { $0 < 9 ? min($0 + 1, 6) : nil } }
+        func numbering(_ id: String) -> (list: Int, depth: Int?, style: String)? { up(id) { s in list[s].map { ($0, depth[s], s) } } }
         func parser(_ p: XMLParser, didStartElement e: String, namespaceURI: String?, qualifiedName: String?, attributes a: [String: String]) {
+            if e == "w:style" { id = a["w:type"] == "paragraph" ? a["w:styleId"] ?? "" : ""; return }
+            guard !id.isEmpty else { return }
             switch e {
-            case "w:style": id = a["w:type"] == "paragraph" ? a["w:styleId"] ?? "" : ""
-            case "w:name" where !id.isEmpty:
+            case "w:name":
                 // Word's own names are English in every language of Word; LibreOffice writes them without a level.
                 let name = a["w:val"]?.lowercased() ?? ""
                 if name == "title" { level[id] = 0 } else if name.hasPrefix("heading "), let n = Int(name.dropFirst(8)), n > 0 { level[id] = n - 1 }
-            case "w:basedOn" where !id.isEmpty: base[id] = a["w:val"]
-            case "w:outlineLvl" where !id.isEmpty: level[id] = a["w:val"].flatMap(Int.init)
+            case "w:basedOn": base[id] = a["w:val"]
+            case "w:outlineLvl": level[id] = a["w:val"].flatMap(Int.init)
+            case "w:numId": list[id] = a["w:val"].flatMap(Int.init)
+            case "w:ilvl": depth[id] = a["w:val"].flatMap(Int.init)
             default: break
             }
         }
     }
 
-    private final class Paragraphs: NSObject, XMLParserDelegate {
-        private var out: [(level: Int, text: String)] = [], text = "", level: Int?, inText = false
-        private let levels: (String) -> Int?
-        private init(_ l: @escaping (String) -> Int?) { levels = l }
-        static func headings(_ xml: Data, _ levels: @escaping (String) -> Int?) -> [(level: Int, text: String)] {
-            let d = Paragraphs(levels), p = XMLParser(data: xml)
-            p.delegate = d; p.parse()
-            return d.out
+    /// Word's lists: how each level is numbered, and the count as the paragraphs go by.
+    private final class Numbers: NSObject, XMLParserDelegate {
+        private struct Level { var start = 1, format = "decimal", text = "", style = "" }
+        private var levels: [String: [Int: Level]] = [:], kind: [Int: String] = [:], restart: [Int: [Int: Int]] = [:]
+        private var abstract = "", num: Int?, at = 0
+        private var count: [String: [Int: Int]] = [:], begun: Set<Int> = []
+        init(_ xml: Data?) {
+            super.init()
+            guard let xml else { return }
+            let p = XMLParser(data: xml); p.delegate = self; p.parse()
         }
         func parser(_ p: XMLParser, didStartElement e: String, namespaceURI: String?, qualifiedName: String?, attributes a: [String: String]) {
+            let v = a["w:val"] ?? ""
             switch e {
-            case "w:p": text = ""; level = nil
-            case "w:pStyle": level = a["w:val"].flatMap(levels)
-            case "w:outlineLvl": if let l = a["w:val"].flatMap(Int.init) { level = l < 9 ? min(l + 1, 6) : nil }
-            case "w:t": inText = true
-            case "text:h": text = ""; level = a["text:outline-level"].flatMap(Int.init).map { min($0, 6) } ?? 1; inText = true
-            case "w:tab", "w:br", "text:tab", "text:line-break", "text:s": text += " "
+            case "w:abstractNum": abstract = a["w:abstractNumId"] ?? ""; num = nil
+            case "w:num": num = a["w:numId"].flatMap(Int.init)
+            case "w:abstractNumId": if let num { kind[num] = v }
+            case "w:lvl", "w:lvlOverride": at = a["w:ilvl"].flatMap(Int.init) ?? 0; if num == nil { levels[abstract, default: [:]][at] = Level() }
+            case "w:startOverride": if let num { restart[num, default: [:]][at] = Int(v) }
+            case "w:start" where num == nil: levels[abstract]?[at]?.start = Int(v) ?? 1
+            case "w:numFmt" where num == nil: levels[abstract]?[at]?.format = v
+            case "w:lvlText" where num == nil: levels[abstract]?[at]?.text = v
+            case "w:pStyle" where num == nil: levels[abstract]?[at]?.style = v
             default: break
             }
         }
-        func parser(_ p: XMLParser, foundCharacters s: String) { if inText { text += s } }
+        /// The next number of a list; nil for a bullet, or a list this file doesn't describe.
+        func next(_ list: Int, _ depth: Int?, style: String) -> (label: String, ordinal: Int)? {
+            guard list > 0, let k = kind[list], let all = levels[k] else { return nil }
+            let d = depth ?? all.first { !style.isEmpty && $0.value.style == style }?.key ?? 0
+            guard let l = all[d] else { return nil }
+            var c = count[k] ?? [:]
+            if begun.insert(list).inserted { for (i, n) in restart[list] ?? [:] { c[i] = n - 1 } }
+            c[d] = (c[d] ?? l.start - 1) + 1
+            c = c.filter { $0.key <= d }
+            count[k] = c
+            guard l.format != "bullet", l.format != "none" else { return nil }
+            var t = l.text
+            for i in 0...d where t.contains("%\(i + 1)") { t = t.replacingOccurrences(of: "%\(i + 1)", with: Self.written(c[i] ?? all[i]?.start ?? 1, all[i]?.format ?? "decimal")) }
+            return (t.trimmingCharacters(in: .whitespaces), c[d]!)
+        }
+        private static func written(_ n: Int, _ format: String) -> String {
+            guard n > 0, n < 4000 else { return String(n) }
+            switch format {
+            case "lowerLetter", "upperLetter":
+                // Word goes on after z with aa, bb.
+                let c = String(repeating: String(UnicodeScalar(UInt8(97 + (n - 1) % 26))), count: (n - 1) / 26 + 1)
+                return format == "upperLetter" ? c.uppercased() : c
+            case "lowerRoman", "upperRoman":
+                var left = n, c = ""
+                for (v, r) in [(1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")] {
+                    while left >= v { c += r; left -= v }
+                }
+                return format == "upperRoman" ? c.uppercased() : c
+            default: return String(n)
+            }
+        }
+    }
+
+    private struct Paragraph { var isWord = false, text = "", level: Int?, number: (label: String, ordinal: Int)?, holdsBox = false; var style = "", list: Int?, depth: Int? }
+
+    private final class Paragraphs: NSObject, XMLParserDelegate {
+        private var out: [Paragraph] = [], open: [Paragraph] = []   // a text box's paragraphs stand inside the one it hangs on
+        private var inText = false, before = 0, aside = 0, automatic = "", titles: Set<String> = ["Title"]
+        private let styles: Styles, numbers: Numbers
+        private init(_ s: Styles, _ n: Numbers) { styles = s; numbers = n }
+        static func all(_ xml: Data, _ styles: Styles, _ numbers: Numbers) -> [Paragraph] {
+            let d = Paragraphs(styles, numbers), p = XMLParser(data: xml)
+            p.delegate = d; p.parse()
+            return d.out
+        }
+        private func begin(_ p: Paragraph) { if !open.isEmpty { open[open.count - 1].holdsBox = true }; open.append(p) }
+        func parser(_ p: XMLParser, didStartElement e: String, namespaceURI: String?, qualifiedName: String?, attributes a: [String: String]) {
+            // Beside the text: an OpenDocument note or comment.
+            if e == "text:note-body" || e == "office:annotation" { aside += 1 }
+            guard aside == 0 else { return }
+            // How the paragraph was before a tracked change stands inside how it is now, in the same words.
+            if e == "w:pPrChange" { before += 1 }
+            switch e {
+            case "style:style": if a["style:parent-style-name"] == "Title", let n = a["style:name"] { titles.insert(n) }
+            case "w:p": begin(Paragraph(isWord: true))
+            case "text:p": begin(Paragraph(level: titles.contains(a["text:style-name"] ?? "") ? 1 : nil))
+            case "text:h": begin(Paragraph(level: a["text:outline-level"].flatMap(Int.init).map { min(max($0, 1), 6) } ?? 1))
+            case "w:t": inText = true
+            default: break
+            }
+            guard !open.isEmpty, before == 0 else { return }
+            let n = open.count - 1, v = a["w:val"]
+            switch e {
+            case "w:pStyle": open[n].style = v ?? ""; open[n].level = styles.heading(v ?? "")
+            case "w:outlineLvl": if let l = v.flatMap(Int.init) { open[n].level = l < 9 ? min(l + 1, 6) : nil }
+            case "w:numId": open[n].list = v.flatMap(Int.init)
+            case "w:ilvl": open[n].depth = v.flatMap(Int.init)
+            case "w:tab", "w:br", "text:tab", "text:line-break", "text:s": open[n].text += " "
+            default: break
+            }
+        }
+        func parser(_ p: XMLParser, foundCharacters s: String) {
+            guard aside == 0, !open.isEmpty, inText || !open[open.count - 1].isWord else { return }
+            open[open.count - 1].text += s
+        }
         func parser(_ p: XMLParser, didEndElement e: String, namespaceURI: String?, qualifiedName: String?) {
-            if e == "w:t" || e == "text:h" { inText = false }
-            guard e == "w:p" || e == "text:h" else { return }
-            let t = StyledHeadings.plain(text)
-            if let level, !t.isEmpty { out.append((level, t)) }
-            level = nil
+            if e == "text:note-body" || e == "office:annotation" { aside -= 1; return }
+            guard aside == 0 else { return }
+            switch e {
+            case "w:pPrChange": before -= 1
+            case "w:t": inText = false
+            case "w:p", "text:p", "text:h":
+                guard var p = open.popLast() else { return }
+                let own = p.style.isEmpty ? nil : styles.numbering(p.style)
+                if let list = p.list ?? own?.list { p.number = numbers.next(list, p.depth ?? own?.depth, style: own?.style ?? p.style) }
+                p.text = SourceStyles.plain(p.text)
+                if !p.text.isEmpty { out.append(p) }
+            default: break
+            }
         }
     }
 
@@ -347,10 +463,15 @@ enum StyledHeadings {
                 if d.subdata(in: at + 46..<at + 46 + nameLength) == Data(name.utf8) {
                     guard let a = n(local + 26, 2), let b = n(local + 28, 2), local + 30 + a + b + packed <= d.count else { return nil }
                     let raw = d.subdata(in: local + 30 + a + b..<local + 30 + a + b + packed)
+                    guard packed > 0 else { return nil }
                     if method == 0 { return raw }
                     // 256 MB: a file made to swell without end is left without headings.
-                    guard method == 8, size < 268_435_456, let out = try? (raw as NSData).decompressed(using: .zlib) as Data, out.count == size else { return nil }
-                    return out
+                    // Into a buffer of that size: the size is the file's own word, and a stream may hold any amount more.
+                    guard method == 8, size > 0, size < 268_435_456 else { return nil }
+                    var out = Data(count: size)
+                    let n = out.withUnsafeMutableBytes { o in raw.withUnsafeBytes { i in
+                        compression_decode_buffer(o.bindMemory(to: UInt8.self).baseAddress!, size, i.bindMemory(to: UInt8.self).baseAddress!, packed, nil, COMPRESSION_ZLIB) } }
+                    return n == size ? out : nil
                 }
                 at += 46 + nameLength + extra + comment
             }
@@ -422,20 +543,28 @@ enum MarkdownWriter {
             flushCode()
             var line = inlineMarkdown(s, content, web: web)
             var lead = ""
-            if let lists = style?.textLists, let list = lists.last {
+            // The list mark the importer wrote into the text itself («\t•\t», «\t1.\t»).
+            func withoutMark(_ line: String) -> String {
+                guard let m = line.range(of: #"^\s*([0-9]+|[a-zA-Z]{1,4})?[.)]?\s*[•◦▪‣⁃∙·\-–—*]?\s*\t"#, options: .regularExpression) else { return line }
+                return String(line[m.upperBound...])
+            }
+            func source(_ key: NSAttributedString.Key) -> Any? { s.attribute(key, at: content.location, effectiveRange: nil) }
+            // A document's numbered heading comes as an item of a list: its style is the source's own word. In a web page the item holds the heading.
+            if !web, let level = style?.headerLevel, level > 0, !(style?.textLists.isEmpty ?? true) {
+                line = withoutMark(inlineMarkdown(s, content, web: web, plain: true)).trimmingCharacters(in: .whitespaces)
+                lead = String(repeating: "#", count: min(level, 6)) + " " + ((source(SourceStyles.label) as? String).map { $0 + " " } ?? "")
+            } else if let lists = style?.textLists, let list = lists.last {
                 // At most 16 levels deep: 20 000 nested lists wrote 40 MB of indentation (monkey 2026-11-29); no document
                 // a person reads nests deeper, and items further in stay items, at the 16th level.
                 let depth = String(repeating: "    ", count: min(lists.count - 1, 16))
-                // RTF and HTML imports write the marker into the text itself («\t•\t», «\t1.\t»); it is replaced, not doubled.
                 let marker = list.markerFormat.rawValue
                 let ordered = marker.contains("decimal") || marker.contains("roman") || marker.contains("alpha")
-                if let m = line.range(of: #"^\s*([0-9]+|[a-zA-Z]{1,4})?[.)]?\s*[•◦▪‣⁃∙·\-–—*]?\s*\t"#, options: .regularExpression) {
-                    line.removeSubrange(m)
-                }
-                lead = depth + (ordered ? "\(s.itemNumber(in: list, at: content.location)). " : "- ")
+                line = withoutMark(line)
+                let number = source(SourceStyles.ordinal) as? Int ?? (ordered ? s.itemNumber(in: list, at: content.location) : nil)
+                lead = depth + (number.map { "\($0). " } ?? "- ")
             } else if let level = headingLevel(s, content, body) {
                 line = inlineMarkdown(s, content, web: web, plain: true).trimmingCharacters(in: .whitespaces)   // its links stay, its weight is the heading's
-                lead = String(repeating: "#", count: level) + " "
+                lead = String(repeating: "#", count: level) + " " + ((source(SourceStyles.label) as? String).map { $0 + " " } ?? "")
             }
             // A blank line where the source keeps paragraphs apart (HTML <p>, RTF space after) and around headings,
             // so Markdown does not run them together; lines of plain text set close (Notes, TextEdit) stay one per line.
@@ -493,9 +622,9 @@ enum MarkdownWriter {
 
     /// A short paragraph set wholly bigger than the body text is a heading; bold at body size stays emphasis.
     static func headingLevel(_ s: NSAttributedString, _ r: NSRange, _ body: CGFloat) -> Int? {
-        guard r.length <= 200, body > 0 else { return nil }
         // The source's own word for it (a web page's h1, a document's style) before any guess by size.
         if r.length > 0, let l = (s.attribute(.paragraphStyle, at: r.location, effectiveRange: nil) as? NSParagraphStyle)?.headerLevel, l > 0 { return min(l, 6) }
+        guard r.length <= 200, body > 0 else { return nil }
         var size: CGFloat = .greatestFiniteMagnitude
         s.enumerateAttribute(.font, in: r) { v, _, _ in size = min(size, (v as? NSFont)?.pointSize ?? body) }
         let k = size / body
@@ -833,7 +962,7 @@ final class ErrorPanel: NSObject {
         }
         a.messageText = Self.message(selections: selections, files: files)
         // The distinct reasons, the latest last; a burst against a deleted folder is one line, not twenty.
-        a.informativeText = reasons.suffix(5).joined(separator: "\n")
+        a.informativeText = Self.list(reasons, named: files > 0)
         a.layout()
         let w = a.window
         if !w.isVisible { w.level = .floating; w.center() }
@@ -844,6 +973,12 @@ final class ErrorPanel: NSObject {
     @objc func close() {
         alert?.window.orderOut(nil)
         alert = nil; selections = 0; files = 0; reasons = []
+    }
+
+    /// Files are named one by one, so that the person knows which to save again: as many as a window holds, and how many more.
+    static func list(_ reasons: [String], named: Bool) -> String {
+        let most = named ? 20 : 5
+        return ((reasons.count > most && named ? ["\(reasons.count - most) more, and:"] : []) + reasons.suffix(most)).joined(separator: "\n")
     }
 
     static func message(selections: Int, files: Int) -> String {
