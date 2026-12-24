@@ -84,7 +84,7 @@
     const mine = path(location.href), here = mine ? articles.filter((o) => names(o).some((u) => path(u) === mine)) : [];
     const called = (o) => clean(String(o.headline || o.name || o.url || ""));
     // Two pieces of a site's software may each describe the one article, one of them with its headline cut short.
-    const alike = (a, b) => { [a, b] = [a, b].map((t) => t.replace(/\s*(…|\.{3})$/, "")).sort((x, y) => x.length - y.length); return a === b || a.length > 9 && b.startsWith(a); };
+    const alike = (a, b) => { const cut = /(…|\.{3})$/.test(a.length < b.length ? a : b); [a, b] = [a, b].map((t) => t.replace(/\s*(…|\.{3})$/, "")).sort((x, y) => x.length - y.length); return a === b || b.startsWith(a) && (cut || a.length > 59); };
     if (here.length) return here.every((o) => alike(called(o), called(here[0]))) ? here[0] : null;
     if (articles.length) return articles.every((o) => called(o) === called(articles[0])) ? articles[0] : null;
     return nodes.find((o) => is(o, /Page$/) && (o.datePublished || o.dateModified || o.author)) || null;
@@ -107,10 +107,13 @@
     // Not in a comment, a card or a menu; «comment» in the class of the whole page or article says nothing.
     // A comment is often an <article> itself: such a one is told by its own class, or by the list it stands in.
     // («comments-open» and the like say it of the article they stand on.)
-    const comment = (p) => `${p.getAttribute("class") || ""} ${p.id}`.split(/\s+/).some((c) => /(^|[_-])(comments?|repl(y|ies))([_-]|$)|^[cC]omment[A-Z]|[a-z]Comment/.test(c) && !/(^|[_-])(has|no|with|without|allow|show|hide)[_-]|[_-](open|closed?|count|enabled|disabled|status|on|off)$/i.test(c));
+    const says = (c) => /(^|[_-])(comments?|repl(y|ies))([_-]|$)/i.test(c) || /^[cC]omment[A-Z]|[a-z]Comment/.test(c);
+    const only = (c) => /^(has|no|with|without|allow|show|hide|enable)[_A-Z-]/.test(c) || /[_-](has|no|with|without|allow|show|hide)[_-]comments?$|[_-](open|closed?|count|enabled|disabled|status|on|off)$/i.test(c);
+    const comment = (p) => `${p.getAttribute("class") || ""} ${p.id}`.split(/\s+/).some((c) => says(c) && !only(c));
     const inside = (p) => { for (; p && !/^(MAIN|BODY)$/.test(p.tagName); p = p.parentElement) if (comment(p) || /^(ASIDE|NAV|FOOTER)$/.test(p.tagName)) return true; return false; };
-    // An article without a heading of the first rank, beside one that has it, is a card of another story («Related»).
-    const other = (a) => !a.querySelector("h1") && !!document.querySelector("article h1") && !a.closest("article:has(h1)");
+    // An article without a heading of the first rank, beside a longer one that has it, is a card of another story («Related»).
+    const main = (document.querySelector("article h1") || document.body).closest("article");
+    const other = (a) => !!main && !main.contains(a) && !a.contains(main) && a.textContent.length < main.textContent.length;
     const beside = (e) => { for (let p = e; p && !/^(MAIN|BODY)$/.test(p.tagName); p = p.parentElement)
       if (p.tagName === "ARTICLE") return inside(p) || other(p);
       else if (/^(ASIDE|NAV|FOOTER)$/.test(p.tagName) && !p.closest("article") || /comment/i.test(`${p.getAttribute("class")} ${p.id}`) || /^(comment|review)$/.test(p.getAttribute("itemprop") || "")) return true;
@@ -133,8 +136,9 @@
     const at = names.map((n) => marked.find((e) => clean(e.textContent).includes(n)));
     // Several names are one text's authors when they stand together.
     const together = at.every(Boolean) && (names.length === 1 || new Set(at.map((e) => e.parentElement)).size === 1 || new Set(at.map((e) => e.parentElement.parentElement)).size === 1);
-    // «By John Gruber» in the page's own plain words, a line that begins so; not when it is a card's or a comment's.
-    const line = !all.some((e) => !marked.includes(e) && clean(e.textContent).includes(by)) && document.body.innerText.split("\n").some((l) => { const at = clean(l).toLowerCase().indexOf(by.toLowerCase()); return at > 0 && /^((written |posted )?by|von|par|por|автор:?)$/.test(clean(l).toLowerCase().slice(0, at).trim()); });
+    // «By John Gruber» in the page's own plain words, a line that begins so: more of them than cards and comments have.
+    const byIt = (l) => { const at = clean(l).toLowerCase().indexOf(by.toLowerCase()); return at > 0 && /^((written |posted )?by|von|par|por|автор:?)$/.test(clean(l).toLowerCase().slice(0, at).trim()); };
+    const line = document.body.innerText.split("\n").filter(byIt).length > all.filter((e) => !marked.includes(e) && byIt(e.textContent)).length;
     return together || line ? by : "";
   }
   function facts(r) {

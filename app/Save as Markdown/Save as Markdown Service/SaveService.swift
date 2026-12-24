@@ -215,6 +215,8 @@ enum DocumentFile {
                 }
             } else if type == .rtf {
                 s = try RichTextMarks.read(try Data(contentsOf: url))
+            } else if type == .rtfd {
+                s = try RichTextMarks.read(folder: url)
             } else {
                 let read = try NSMutableAttributedString(url: url, options: [.documentType: type], documentAttributes: nil)
                 if type == .officeOpenXML || type == .openDocument, let data = try? Data(contentsOf: url) { SourceStyles.mark(read, in: data) }
@@ -270,14 +272,29 @@ enum DocumentFile {
 /// as text between two private characters, then taken out again and kept as the paragraph's label. Opus 5.6, 2026-12-24.
 enum RichTextMarks {
     static func read(_ rtf: Data) throws -> NSAttributedString {
-        let s = try NSMutableAttributedString(data: keep(rtf), options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil)
+        let kept = keep(rtf), s = try NSMutableAttributedString(data: kept ?? rtf, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil)
+        if kept != nil { take(s) }
+        return s
+    }
+    /// A folder with the same rich text in it and its pictures: TextEdit's, once a document has one.
+    static func read(folder url: URL) throws -> NSAttributedString {
+        let w = try FileWrapper(url: url)
+        guard let text = w.fileWrappers?["TXT.rtf"], let rtf = text.regularFileContents, let kept = keep(rtf) else {
+            return try NSAttributedString(url: url, options: [.documentType: NSAttributedString.DocumentType.rtfd], documentAttributes: nil)
+        }
+        w.removeFileWrapper(text)
+        w.addRegularFile(withContents: kept, preferredFilename: "TXT.rtf")
+        guard let s = NSMutableAttributedString(rtfdFileWrapper: w, documentAttributes: nil) else { throw CocoaError(.fileReadCorruptFile) }
         take(s)
         return s
     }
 
-    private static func keep(_ rtf: Data) -> Data {
+    /// Two characters for private use that no font of signs is known to use.
+    private static let from = "\u{E7A3}", to = "\u{E7A4}"
+    /// Nil when the text has no marks.
+    private static func keep(_ rtf: Data) -> Data? {
         let names = ["{\\listtext", "{\\pntext"].map { Data($0.utf8) }
-        guard names.contains(where: { rtf.range(of: $0) != nil }) else { return rtf }
+        guard names.contains(where: { rtf.range(of: $0) != nil }) else { return nil }
         let b = [UInt8](rtf), n = b.count
         var out = [UInt8](), i = 0, from = 0
         out.reserveCapacity(n + n / 8)
@@ -287,34 +304,35 @@ enum RichTextMarks {
             var end = i + name.count, depth = 1
             while end < n { if b[end] == 0x5C { end += 2; continue }; depth += b[end] == 0x7B ? 1 : b[end] == 0x7D ? -1 : 0; if depth == 0 { break }; end += 1 }
             guard end < n else { break }
-            out += b[from..<i] + Array("{{\\uc0\\u-8192 }".utf8) + b[i + name.count..<end] + Array("{\\uc0\\u-8191 }}".utf8)
+            out += b[from..<i] + Array("{{\\uc0\\u-6237 }".utf8) + b[i + name.count..<end] + Array("{\\uc0\\u-6236 }}".utf8)
             i = end + 1; from = i
         }
         return Data(out + b[min(from, n)...])
     }
 
     private static func take(_ s: NSMutableAttributedString) {
-        var left = NSRange(location: 0, length: s.length)
-        s.beginEditing(); defer { s.endEditing() }
-        // From the end, so that what is taken out moves nothing still to be looked at.
-        while true {
-            let text = s.string as NSString, a = text.range(of: "\u{E000}", options: .backwards, range: left)
-            guard a.length > 0 else { return }
-            left = NSRange(location: 0, length: a.location)
-            let p = text.paragraphRange(for: a), z = text.range(of: "\u{E001}", range: NSRange(location: a.location, length: NSMaxRange(p) - a.location))
-            guard z.length > 0 else { s.deleteCharacters(in: a); continue }
+        let text = NSString(string: s.string)   // one copy: read anew for every item, 20 000 of them took half a minute
+        var marks: [NSRange] = [], at = 0
+        while at < text.length {
+            let a = text.range(of: from, range: NSRange(location: at, length: text.length - at))
+            guard a.length > 0 else { break }
+            let p = text.paragraphRange(for: a), z = text.range(of: to, range: NSRange(location: a.location, length: NSMaxRange(p) - a.location))
+            at = NSMaxRange(z.length > 0 ? z : a)
+            marks.append(NSRange(location: a.location, length: at - a.location))
+            guard z.length > 0 else { continue }
             let mark = text.substring(with: NSRange(location: a.location + 1, length: z.location - a.location - 1)).trimmingCharacters(in: .whitespaces)
             let lists = (s.attribute(.paragraphStyle, at: a.location, effectiveRange: nil) as? NSParagraphStyle)?.textLists ?? []
             // Word's «o» is a bullet: the list says so. A list of an older Word is no list to the importer, and its mark must look like a number.
-            let format = lists.last?.markerFormat.rawValue ?? ""
-            let numbered = lists.isEmpty ? mark.range(of: #"\d|^\(?[A-Za-z]{1,5}[.)]$"#, options: .regularExpression) != nil
-                : ["decimal", "roman", "alpha"].contains(where: format.contains) && mark.contains { $0.isLetter || $0.isNumber }
-            s.addAttribute(SourceStyles.depth, value: max(lists.count - 1, 0), range: p)
-            if numbered {
-                s.addAttributes([SourceStyles.label: mark, SourceStyles.ordinal: Int(mark.prefix { $0.isASCII && $0.isNumber }) ?? 1], range: p)
-            }
-            s.deleteCharacters(in: NSRange(location: a.location, length: NSMaxRange(z) - a.location))
+            let numbered = lists.last.map { MarkdownWriter.ordered($0) && mark.contains { $0.isLetter || $0.isNumber } }
+                ?? (mark.range(of: #"\d|^\(?[A-Za-z]{1,5}[.)]$"#, options: .regularExpression) != nil)
+            var said: [NSAttributedString.Key: Any] = [SourceStyles.depth: max(lists.count - 1, 0)]
+            if numbered { said[SourceStyles.label] = mark; said[SourceStyles.ordinal] = Int(mark.prefix { $0.isASCII && $0.isNumber }) ?? 1 }
+            s.addAttributes(said, range: p)
         }
+        // From the end, so that what goes moves nothing still to go.
+        s.beginEditing()
+        for m in marks.reversed() { s.deleteCharacters(in: m) }
+        s.endEditing()
     }
 }
 
@@ -517,7 +535,7 @@ enum SourceStyles {
                 }
                 return format == "upperRoman" ? c.uppercased() : c
             case "russianLower", "russianUpper":
-                let all = Array("абвгдежзиклмнопрстуфхцчшщэюя"), c = String(repeating: String(all[(n - 1) % all.count]), count: (n - 1) / all.count + 1)
+                let all = Array("абвгдежзиклмнопрстуфхцчшщыэюя"), c = String(repeating: String(all[(n - 1) % all.count]), count: (n - 1) / all.count + 1)
                 return format == "russianUpper" ? c.uppercased() : c
             case "decimalZero": return n < 10 ? "0\(n)" : String(n)
             default: return String(n)
@@ -552,7 +570,7 @@ enum SourceStyles {
         }
         /// LibreOffice names its Russian letters by a sample: «а, б, .., аа, аб, ... (ru)».
         private static func format(_ s: String) -> String {
-            ["1": "decimal", "a": "lowerLetter", "A": "upperLetter", "i": "lowerRoman", "I": "upperRoman"][s] ?? (s.hasPrefix("а") ? "russianLower" : s.hasPrefix("А") ? "russianUpper" : "")
+            ["1": "decimal", "a": "lowerLetter", "A": "upperLetter", "i": "lowerRoman", "I": "upperRoman"][s] ?? (s.contains("(") && !s.contains("(ru)") ? "" : s.hasPrefix("а") ? "russianLower" : s.hasPrefix("А") ? "russianUpper" : "")
         }
         private static let outlineName = "\u{0}outline"
         private static func number(_ s: String?) -> Int? { s.flatMap(Int.init).map { min(max($0, 0), 32_767) } }
@@ -635,7 +653,7 @@ enum SourceStyles {
             case "w:moveFrom": open[n].cut = true; moving += 1; movedAt = open[n].text.endIndex.utf16Offset(in: open[n].text)
             case "w:del": deleting += 1
             // Signs the importer drops (27.3); its text has nothing in their place.
-            case "w:sym": if let c = a["w:char"].flatMap({ Int($0, radix: 16) }), let sign = Self.signs[(a["w:font"] ?? "").lowercased()]?[c & 0xFF] { lose(sign) }
+            case "w:sym": if let c = a["w:char"].flatMap({ Int($0, radix: 16) }), let sign = Self.sign(a["w:font"] ?? "", c & 0xFF) { lose(sign) }
             case "w:noBreakHyphen": lose("-")
             case "w:cr": lose("\u{2028}")
             case "w:ptab": lose("\t")
@@ -667,6 +685,11 @@ enum SourceStyles {
                 .merging([0x2D: "−", 0x22: "∀", 0x24: "∃", 0x40: "≅", 0x5C: "∴", 0x5E: "⊥", 0x7E: "∼", 0xE5: "∑", 0xF2: "∫"]) { $1 },
             "wingdings": [0x6F: "☐", 0xA8: "☐", 0x71: "☐", 0xFD: "☒", 0x78: "☒", 0xFE: "☑", 0xFB: "✗", 0xFC: "✓", 0xE0: "→", 0xDF: "←", 0xE8: "→", 0xD8: "➢", 0x6C: "●", 0x6E: "■", 0xA7: "▪", 0x28: "☎", 0x2A: "✉"],
             "wingdings 2": [0x4F: "✗", 0x50: "✓", 0x51: "☒", 0x52: "☑", 0x53: "☒", 0x54: "☒", 0xA3: "☐"]]
+        private static func sign(_ font: String, _ c: Int) -> String? {
+            let font = font.lowercased()
+            // Figures and marks stand in Symbol where they stand everywhere.
+            return signs[font]?[c] ?? (font == "symbol" && (0x25...0x3F).contains(c) ? String(UnicodeScalar(UInt8(c))) : nil)
+        }
         private static func row(_ from: Int, _ s: String) -> [Int: String] { Dictionary(uniqueKeysWithValues: s.unicodeScalars.enumerated().map { (from + $0.offset, String($0.element)) }) }
         private func movedAway() {
             guard moving == 1, let p = open.last else { return }
@@ -797,9 +820,7 @@ enum MarkdownWriter {
             }
             // Lines set wholly in a monospaced font are code: one block, spaces kept, not a span per line, which Markdown
             // runs together into one paragraph. One such line alone stays a span (a command quoted in a text).
-            // A numbered clause or a struck word is no code: contracts are set in Courier too.
-            if style?.textLists.isEmpty ?? true, monospaced(s, content), headingLevel(s, content, body) == nil, !hasLink(s, content),
-               s.attribute(SourceStyles.depth, at: content.location, effectiveRange: nil) == nil, !struck(s, content),
+            if style?.textLists.isEmpty ?? true, isCode(s, content), headingLevel(s, content, body) == nil, !hasLink(s, content),
                inCode || nextIsCode(s, text, pos) {
                 inCode = true
                 code.append(text.substring(with: content).replacingOccurrences(of: "\u{2028}", with: "\n")
@@ -827,8 +848,7 @@ enum MarkdownWriter {
                 // At most 16 levels deep: 20 000 nested lists wrote 40 MB of indentation (monkey 2026-11-29); no document
                 // a person reads nests deeper, and items further in stay items, at the 16th level.
                 let depth = String(repeating: "    ", count: min(level - shallowest, 16))
-                let marker = lists.last?.markerFormat.rawValue ?? ""
-                let ordered = marker.contains("decimal") || marker.contains("roman") || marker.contains("alpha")
+                let ordered = lists.last.map(Self.ordered) ?? false
                 if isItem { line = withoutMark(line) }
                 let number = source(SourceStyles.ordinal) as? Int ?? (ordered ? lists.last.map { s.itemNumber(in: $0, at: content.location) } : nil)
                 // «2.1», «(b)», «Article 3»: Markdown counts only 1, 2, 3, so such a number stays as the text it is.
@@ -868,6 +888,13 @@ enum MarkdownWriter {
         return found
     }
 
+    static func ordered(_ l: NSTextList) -> Bool { ["decimal", "roman", "alpha", "latin"].contains(where: l.markerFormat.rawValue.contains) }
+
+    /// A numbered clause or a struck word is no code: contracts are set in Courier too.
+    static func isCode(_ s: NSAttributedString, _ r: NSRange) -> Bool {
+        monospaced(s, r) && s.attribute(SourceStyles.depth, at: r.location, effectiveRange: nil) == nil && !struck(s, r)
+    }
+
     static func struck(_ s: NSAttributedString, _ r: NSRange) -> Bool {
         var found = false
         s.enumerateAttribute(.strikethroughStyle, in: r) { v, _, stop in if (v as? Int ?? 0) != 0 { found = true; stop.pointee = true } }
@@ -890,7 +917,7 @@ enum MarkdownWriter {
             pos = NSMaxRange(p)
             guard !text.substring(with: p).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
             let style = s.attribute(.paragraphStyle, at: p.location, effectiveRange: nil) as? NSParagraphStyle
-            return (style?.textLists.isEmpty ?? true) && !(style?.textBlocks.last is NSTextTableBlock) && monospaced(s, p)
+            return (style?.textLists.isEmpty ?? true) && !(style?.textBlocks.last is NSTextTableBlock) && isCode(s, p)
         }
         return false
     }
@@ -969,11 +996,13 @@ enum MarkdownWriter {
         return out
     }
 
-    /// «10⁶», «m²», «H₂O»: run together with what stands before it a raised number is another number. Letters («5th») stay.
+    /// «10⁶», «m²», «H₂O»: run together with what stands before it a raised number is another number. Letters («5th») stay,
+    /// and a web page's «[1]»; what has no small form is marked («50^1,2», «10^0.5»).
     static func raised(_ t: String, up: Bool) -> String {
         let from = Array("0123456789+-−=()n"), to = Array(up ? "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾ⁿ" : "₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎ₙ")
         let c = t.map { $0.isWhitespace ? $0 : from.firstIndex(of: $0).map { to[$0] } }
-        return c.contains(nil) ? t : String(c.compactMap { $0 })
+        if !c.contains(nil) { return String(c.compactMap { $0 }) }
+        return t.first?.isNumber == true && t.contains(where: { ",.".contains($0) }) ? (up ? "^" : "_") + t : t
     }
 
     /// A link is kept only where clicking it in a Markdown viewer is safe. From a web page (HTML): http, https and
