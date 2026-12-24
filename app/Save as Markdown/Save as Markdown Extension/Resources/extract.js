@@ -19,16 +19,22 @@
   // What is no letter, a space or a line break, stays encoded: «Annual%20Report.pdf» was cut at the space, and a
   // link ending in «#%0A%0A## …» wrote its own lines into the file, above a page that never said them (2026-12-22).
   const href = () => { try { return decodeURI(location.href).replace(/[\s\p{Cc}\p{Cf}]/gu, encodeURIComponent); } catch (e) { return location.href; } };
-  const header = (title, facts = "") => `# ${seen(title)}\n\n${facts ? seen(facts) + "\n" : ""}${href()}\n${stamp()}\n\n`;
+  // A tag or a picture in a title or a name is its text, not something a Markdown viewer loads.
+  const asText = (s) => seen(s).replace(/<(?=[a-z/!?])|!(?=\[)/gi, "\\$&");
+  const header = (title, facts = "") => `# ${asText(title)}\n\n${facts ? asText(facts) + "\n" : ""}${href()}\n${stamp()}\n\n`;
   // Who wrote the page and when, in one line: «By Jane Doe, published 2026-12-01, updated 2026-12-20», each part only
   // when the page itself names it, no line when it names none. Why: Defuddle takes the byline out of the text as page
   // furniture, so a saved article no longer said whose it was or how old, the first things a reader (or a model fed the
   // file) asks. In words, since the header's last line is a date too, the one of the save. Opus 5.6, 2026-12-22.
   // A date is the day as the page wrote it: «2026-12-01T23:30:00-05:00» stays the 1st, not the reader's own 2nd. Other
-  // spellings («December 1, 2026») are read as local midnight. What is no date, or lies ahead, is left out, not guessed.
+  // spellings («December 1, 2026») are read as local midnight. A year or a month alone stays that. What is no date, lies
+  // ahead or can be read two ways («01/12/2026») is left out, not guessed.
   function day(s) {
     s = clean(String(s || ""));
     const p = (n) => String(n).padStart(2, "0");
+    if (/^[12]\d{3}(-(0[1-9]|1[0-2]))?$/.test(s)) return s <= new Date().toISOString().slice(0, s.length) ? s : "";
+    const two = s.match(/^(\d{1,2})[./-](\d{1,2})[./-]\d{4}\b/);
+    if (two && +two[1] <= 12 && +two[2] <= 12 && +two[1] !== +two[2]) return "";
     let m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?!\d)/);
     if (!m) {
       const d = /\b\d{4}\b/.test(s) ? new Date(s) : new Date(NaN);
@@ -41,22 +47,50 @@
   }
   // Only the dates a page states as its own, in schema.org's words or a meta tag. Defuddle's date falls back on the first
   // <time> it meets, which on a list is some entry's and on MDN the last change (seen 2026-12-23): no date rather than that.
-  function dated(schema, key, metas) {
-    const find = (o, depth) => {
-      if (!o || typeof o !== "object" || depth > 4) return "";
-      if (typeof o[key] === "string") return o[key];
-      for (const v of Array.isArray(o) ? o : [o["@graph"], o.mainEntity]) { const d = find(v, depth + 1); if (d) return d; }
-      return "";
+  // The one text the page's schema.org data is about: its article, or the page itself. Null when it lists several articles
+  // (a blog's front page), whose dates and authors are its entries', and never a comment's, a review's or a video's.
+  function subject(schema) {
+    const nodes = [];
+    const walk = (o, depth) => {
+      if (!o || typeof o !== "object" || depth > 4) return;
+      if (Array.isArray(o)) return o.forEach((v) => walk(v, depth + 1));
+      nodes.push(o); walk(o["@graph"], depth + 1); walk(o.mainEntity, depth + 1);
     };
-    const meta = document.querySelector(metas.map((m) => `meta[property="${m}"], meta[name="${m}"], meta[itemprop="${m}"]`).join(", "));
-    return find(schema, 0) || (meta ? meta.getAttribute("content") : "");
+    walk(schema, 0);
+    const is = (o, what) => [].concat(o["@type"] || []).some((t) => what.test(t));
+    const articles = nodes.filter((o) => is(o, /(Article|Posting|Report|Recipe|HowTo)$/));
+    const called = (o) => clean(String(o.headline || o.name || o.url || ""));
+    if (articles.length) return articles.every((o) => called(o) === called(articles[0])) ? articles[0] : null;
+    return nodes.find((o) => is(o, /Page$/) && (o.datePublished || o.dateModified || o.author)) || null;
+  }
+  function dated(about, key, metas) {
+    if (about && typeof about[key] === "string" && about[key]) return about[key];
+    for (const m of metas) for (const by of ["property", "name", "itemprop"]) {
+      const found = [...document.querySelectorAll(`meta[${by}="${m}"]`)].map((e) => e.getAttribute("content")).filter(Boolean);
+      // itemprop stands in the page's body too, one for every card or comment.
+      if (found.length && (by !== "itemprop" || found.length === 1)) return found[0];
+    }
+    return "";
+  }
+  // Defuddle's author falls back on whatever the page marks as one, a commenter too. Taken when the page's own data or its
+  // rel=author link says that name, or when it is one name standing outside the comments.
+  function author(r, about) {
+    const by = clean(r.author);
+    // Some pages put a profile's address where the name belongs (article:author is often a Facebook link).
+    if (!/\p{L}/u.test(by) || by.length > 120 || /:\/\//.test(by)) return "";
+    const said = [...document.querySelectorAll("meta[content]")].map((e) => e.getAttribute("content"))
+      .concat(JSON.stringify((about && about.author) || ""), [...document.querySelectorAll("[rel~=author]")].map((e) => e.textContent)).join(" ");
+    if (by.split(/[\s,]+/).every((w) => said.includes(w))) return by;
+    const marked = [...document.querySelectorAll('[itemprop="author"], .author, [href*="/author/"], .authors a')]
+      .some((e) => clean(e.textContent).includes(by) && !e.closest('[class*="comment" i], [id*="comment" i], [itemprop="comment"], [itemprop="review"], aside, nav, footer'));
+    return marked && !by.includes(",") ? by : "";
   }
   function facts(r) {
-    const by = clean(r.author), first = day(dated(r.schemaOrgData, "datePublished", ["article:published_time", "datePublished", "dc.date", "date"])),
-      last = day(dated(r.schemaOrgData, "dateModified", ["article:modified_time", "og:updated_time", "dateModified"]));
+    const about = subject(r.schemaOrgData);
+    const by = author(r, about), first = day(dated(about, "datePublished", ["article:published_time", "datePublished", "dc.date", "date"])),
+      last = day(dated(about, "dateModified", ["article:modified_time", "og:updated_time", "dateModified"]));
     const parts = [];
-    // Some pages put a profile's address where the name belongs (article:author is often a Facebook link).
-    if (/\p{L}/u.test(by) && by.length <= 120 && !/:\/\//.test(by)) parts.push(`by ${by}`);
+    if (by) parts.push(`by ${by}`);
     if (first) parts.push(`published ${first}`);
     if (last && last > first) parts.push(`updated ${last}`);
     const line = parts.join(", ");
@@ -219,7 +253,9 @@
       const c = visibleClone(document.body, document.body, false);
       c.querySelectorAll("script, style, noscript, svg, template, iframe").forEach((x) => x.remove());
       md = toMd(c.innerHTML);
-      about = "";   // a list of many texts has no one author or date; what was found belongs to one of its entries
+      // A list of many texts has no one author or date; a short article under a long menu says that it is one.
+      const kind = document.querySelector('meta[property="og:type"]'), one = subject(r.schemaOrgData);
+      if (!(kind && kind.content === "article") && !(one && !/Page$/.test([].concat(one["@type"])[0]))) about = "";
     }
     const title = clean(r.title) || clean(document.title) || location.hostname;
     md = tidy(md);
