@@ -107,7 +107,7 @@ func runCLI(_ rawArgs: [String]) -> Bool {
     Saving is done from the right-click menu: «Save as Markdown» in Safari and in any app's selected text.
     """
     guard let cmd = rest.first else {
-        if named { print(usage); exit(0) }
+        if named || isatty(STDIN_FILENO) != 0 { print(usage); exit(0) }   // the binary of a downloaded image, run in a terminal: no app starts there
         return false
     }
     let tail = Array(rest.dropFirst())
