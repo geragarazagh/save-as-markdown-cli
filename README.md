@@ -4,6 +4,8 @@
 
 Markdown clipper for Mac without a window, set from the command line by a person or an agent: a right-click saves a Safari page, a YouTube video with its transcript, or text selected in any app as a .md file.
 
+Word, RTF and OpenDocument files are saved from Finder too, as they come: headings, lists and tables stay, footnotes and equations do not, and a table inside a table falls apart.
+
 Apple silicon.
 
 ## Install
