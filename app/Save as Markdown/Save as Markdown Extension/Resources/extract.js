@@ -74,7 +74,7 @@
     return "";
   }
   // Defuddle's author falls back on whatever the page marks as one, a commenter too. Taken when the page's own data or its
-  // rel=author link says that name, or when it is one name standing outside the comments.
+  // rel=author link says that name, when it is one name standing outside the comments, or when a line reads «By …».
   function author(r, about) {
     const by = clean(r.author);
     // Some pages put a profile's address where the name belongs (article:author is often a Facebook link).
@@ -84,7 +84,9 @@
     if (by.split(/[\s,]+/).every((w) => said.includes(w))) return by;
     const marked = [...document.querySelectorAll('[itemprop="author"], .author, [href*="/author/"], .authors a')]
       .some((e) => clean(e.textContent).includes(by) && !e.closest('[class*="comment" i], [id*="comment" i], [itemprop="comment"], [itemprop="review"], aside, nav, footer'));
-    return marked && !by.includes(",") ? by : "";
+    // «By John Gruber» in the page's own plain words, a line that begins so.
+    const line = document.body.innerText.split("\n").some((l) => clean(l).toLowerCase().startsWith(`by ${by.toLowerCase()}`));
+    return (marked && !by.includes(",")) || line ? by : "";
   }
   function facts(r) {
     const about = subject(r.schemaOrgData);
