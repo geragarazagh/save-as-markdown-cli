@@ -74,13 +74,13 @@ themeIcon();
 if (globalThis.matchMedia) matchMedia("(prefers-color-scheme: dark)").addEventListener("change", themeIcon);
 
 // A right click on selected text (selection.js): the page's name and address for the Services helper, which saves it. The
-// tab's own, so a selection inside a frame carries the page the person sees. Two minutes on it is forgotten.
+// tab's own, so a selection inside a frame carries the page the person sees.
 browser.runtime.onMessage.addListener((m, sender) => {
   const tab = sender.tab;
-  if (!m || !m.selection || !tab || !/^(https?|file):/.test(tab.url || "")) return;
   const tell = (message) => browser.runtime.sendNativeMessage("com.geragaraza.SaveAsMarkdown", message).catch(() => {});
+  if (m && m.forget) return void tell({ forget: m.forget });
+  if (!m || !m.selection || !tab || !/^(https?|file):/.test(tab.url || "")) return;
   tell({ selection: { ...m.selection, title: tab.title || "", url: tab.url } });
-  setTimeout(() => tell({ forget: true }), 120000);
 });
 
 browser.action.onClicked.addListener((tab) => snap(tab));

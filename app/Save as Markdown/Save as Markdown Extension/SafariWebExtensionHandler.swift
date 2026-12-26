@@ -12,7 +12,7 @@ class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         do {
             // A right click on a selection, no save: where the text comes from, for the Services helper (selection.js).
             if let selection = msg["selection"] as? [String: Any] { try PageSource.hand(selection) }
-            else if msg["forget"] != nil { PageSource.forget() }
+            else if let id = msg["forget"] as? String { PageSource.forget(id) }
             guard msg["md"] != nil else { return answer(["ok": true], context) }
             let path = try MarkdownFile.deliver(title: msg["title"] as? String ?? "", md: msg["md"] as? String ?? "")
             reply = ["ok": true, "path": path ?? ""]

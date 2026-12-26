@@ -4,7 +4,7 @@
 import Foundation
 
 struct PageSource: Codable {
-    let title: String, url: String
+    let id: String, title: String, url: String
     /// The first and the last forty letters of the selection, in small ones.
     let head: String, tail: String
     let at: Date
@@ -18,14 +18,14 @@ struct PageSource: Codable {
 
     static func hand(_ m: [String: Any]) throws {
         guard let file, let url = m["url"] as? String, let title = m["title"] as? String else { return }
-        let s = PageSource(title: title, url: url, head: m["head"] as? String ?? "", tail: m["tail"] as? String ?? "", at: Date())
+        let s = PageSource(id: m["id"] as? String ?? "", title: title, url: url, head: m["head"] as? String ?? "", tail: m["tail"] as? String ?? "", at: Date())
         try JSONEncoder().encode(s).write(to: file, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
 
-    /// Two minutes after a right click nobody saved from; a later one's record stays.
-    static func forget() {
-        guard let file, let s = read(), abs(s.at.timeIntervalSinceNow) >= life - 5 else { return }
+    /// Two minutes after a right click nobody saved from, or with its page; a later one's record stays.
+    static func forget(_ id: String) {
+        guard let file, let s = read(), s.id == id else { return }
         try? FileManager.default.removeItem(at: file)
     }
 
