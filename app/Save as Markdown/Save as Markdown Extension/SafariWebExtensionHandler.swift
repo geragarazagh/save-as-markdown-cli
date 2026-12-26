@@ -10,11 +10,19 @@ class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         let msg = item?.userInfo?[SFExtensionMessageKey] as? [String: Any] ?? [:]
         var reply: [String: Any]
         do {
+            // A right click on a selection, no save: where the text comes from, for the Services helper (selection.js).
+            if let selection = msg["selection"] as? [String: Any] { try PageSource.hand(selection) }
+            else if msg["forget"] != nil { PageSource.forget() }
+            guard msg["md"] != nil else { return answer(["ok": true], context) }
             let path = try MarkdownFile.deliver(title: msg["title"] as? String ?? "", md: msg["md"] as? String ?? "")
             reply = ["ok": true, "path": path ?? ""]
         } catch {
             reply = ["ok": false, "error": error.localizedDescription]
         }
+        answer(reply, context)
+    }
+
+    private func answer(_ reply: [String: Any], _ context: NSExtensionContext) {
         let out = NSExtensionItem()
         out.userInfo = [SFExtensionMessageKey: reply]
         context.completeRequest(returningItems: [out], completionHandler: nil)

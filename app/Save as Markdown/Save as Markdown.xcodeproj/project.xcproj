@@ -26,6 +26,7 @@
       "path": "Shared",
       "children": [
         { "path": "MarkdownFile.swift", "target-membership": [ "Save as Markdown/compile-sources", "Save as Markdown Extension/compile-sources" ] },
+        { "path": "PageSource.swift", "target-membership": [ "Save as Markdown Extension/compile-sources" ] },
       ],
     }, {
       "kind": "group",

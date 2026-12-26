@@ -9,6 +9,7 @@ Save as Markdown with no window: «Save as Markdown» in the right-click menu sa
 - `Updates.swift` — Sparkle 2.10.1 with a user driver that shows nothing. A plain launch checks when the last check is ≥ 1 h old (background check: automatic download, installed at once in `willInstallUpdateOnQuit`), or runs a user-initiated check when the CLI left `update.request` in the app group's container, writing its steps to `update.log` there.
 - `Shared/MarkdownFile.swift` — settings (app group `4PWXU4KC48.com.geragaraza.SaveAsMarkdown`) and the one writer; `Settings.startAppForUpdates()` (CLI edition only) starts the app after a save when a day has passed since the last start.
 - `Save as Markdown Extension/` — the Safari Web Extension (extract.js, defuddle.js, background.js; native handler calls `MarkdownFile.deliver`).
+- `selection.js` (the extension, on every page) and `Shared/PageSource.swift` — a selection saved in Safari begins with its page’s title and address, as a page does: the right click hands them to the app group (one record, gone once used or after two minutes), the helper takes them when the text’s first or last forty letters agree. No record, no address: WebKit’s own web archive names the address the page was first loaded from.
 - `Save as Markdown Service/` — the windowless Services helper, built by `./build` with swiftc; its failure alert («The selection was not saved.») is the function's, kept.
 
 ## Build

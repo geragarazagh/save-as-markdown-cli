@@ -131,7 +131,7 @@ cp "$APP/Contents/Resources/Assets.car" "$APP/Contents/Resources/AppIcon.icns" "
 /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" -c "Add :CFBundleIconName string AppIcon" "$H/Contents/Info.plist"
 # xcrun's swiftc, not the first on PATH: the monkey's shim would add the sanitizer flags a second time.
 xcrun swiftc -O -target arm64-apple-macos13 ${=SAN} -o "$H/Contents/MacOS/Save as Markdown Service" \
-  "$SRC/Save as Markdown Service/main.swift" "$SRC/Save as Markdown Service/SaveService.swift" "$SRC/Shared/MarkdownFile.swift"
+  "$SRC/Save as Markdown Service/main.swift" "$SRC/Save as Markdown Service/SaveService.swift" "$SRC/Shared/MarkdownFile.swift" "$SRC/Shared/PageSource.swift"
 if [[ -n $SAN ]]; then
   # The helper's own copy of the sanitizer runtime, where its rpath (@executable_path/../Frameworks) finds it.
   lib=$(otool -L "$H/Contents/MacOS/Save as Markdown Service" | grep -o 'libclang_rt\.[a-z]*_osx_dynamic\.dylib' | head -1)

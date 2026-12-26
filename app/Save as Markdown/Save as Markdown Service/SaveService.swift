@@ -64,6 +64,7 @@ final class SaveService: NSObject {
             return
         }
         inFlight += 1
+        let safari = NSWorkspace.shared.frontmostApplication?.bundleIdentifier?.hasPrefix("com.apple.Safari") == true
         if let html {
             // The HTML import is WebKit's and must run on the main thread (Apple: from another thread it tries to sync
             // with the main one and times out); the Markdown is written off it.
@@ -72,11 +73,12 @@ final class SaveService: NSObject {
                     .documentType: NSAttributedString.DocumentType.html,
                     // Pasteboard HTML often has no charset; without this Cyrillic arrives as Latin-1 mojibake.
                     .characterEncoding: String.Encoding.utf8.rawValue], documentAttributes: nil)
-                work.addOperation { [self] in finish(Self.markdown(s, web: true, plain: plain)) }
+                work.addOperation { [self] in finish(Self.markdown(s, web: true, plain: plain), of: safari ? plain ?? s?.string : nil) }
             }
         } else {
             work.addOperation { [self] in
-                finish(Self.markdown(rtf.flatMap { try? RichTextMarks.read($0) }, web: false, plain: plain))
+                let s = rtf.flatMap { try? RichTextMarks.read($0) }
+                finish(Self.markdown(s, web: false, plain: plain), of: safari ? plain ?? s?.string : nil)
             }
         }
     }
@@ -110,8 +112,11 @@ final class SaveService: NSObject {
 
     /// Off the main thread: the name, then the file and the copy on the main thread (deliver touches the general
     /// pasteboard, and the error panel is AppKit's), then the save is no longer in flight.
-    private func finish(_ md: String) {
+    /// `selection`: the text as Safari gave it, to find the page it was selected on; the page's title and address then stand
+    /// above it, as in a whole page's file. The name stays the selection's own: two pieces of one page are told apart by it.
+    private func finish(_ md: String, of selection: String? = nil) {
         let title = Self.title(md), empty = md.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty   // a picture alone
+        let md = empty ? md : (selection.flatMap { PageSource.take(for: $0) }?.header ?? "") + md
         DispatchQueue.main.async { [self] in
             do { if empty { throw MarkdownFile.Failure(message: "No text was selected.") }; try MarkdownFile.deliver(title: title, md: md) } catch { errors.add(error.localizedDescription) }
             inFlight -= 1
