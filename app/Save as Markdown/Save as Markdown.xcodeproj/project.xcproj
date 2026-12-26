@@ -42,6 +42,7 @@
             { "path": "Resources/images", "target-membership": [ "Save as Markdown Extension/resources" ] },
             { "path": "Resources/manifest.json", "target-membership": [ "Save as Markdown Extension/resources" ] },
             { "path": "Resources/extract.js", "target-membership": [ "Save as Markdown Extension/resources" ] },
+            { "path": "Resources/selection.js", "target-membership": [ "Save as Markdown Extension/resources" ] },
           ],
         },
         { "path": "SafariWebExtensionHandler.swift", "target-membership": [ "Save as Markdown Extension/compile-sources" ] },
